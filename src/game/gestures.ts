@@ -69,6 +69,9 @@ export class GestureInput {
   private want: Want | null = null;
   private finish: ((r: SwipeDir | Want['kind']) => void) | null = null;
   private track: Track | null = null;
+  /** Fingers on the screen now: a second finger (pinch to size the map in the room) is never a
+   *  gesture, and the stroke the first finger began is dropped. */
+  private readonly fingers = new Set<number>();
   private readonly tmp = new Vector3();
   /** The side the last `across` swipe went (+1 / −1); null when help or the pilot finished it. */
   lastSide: number | null = null;
@@ -87,7 +90,7 @@ export class GestureInput {
     el.addEventListener('pointerdown', this.down);
     el.addEventListener('pointermove', this.move);
     el.addEventListener('pointerup', this.up);
-    el.addEventListener('pointercancel', this.cancelTrack);
+    el.addEventListener('pointercancel', this.lift);
     window.addEventListener('keydown', this.key);
   }
 
@@ -120,7 +123,7 @@ export class GestureInput {
     this.el.removeEventListener('pointerdown', this.down);
     this.el.removeEventListener('pointermove', this.move);
     this.el.removeEventListener('pointerup', this.up);
-    this.el.removeEventListener('pointercancel', this.cancelTrack);
+    this.el.removeEventListener('pointercancel', this.lift);
     window.removeEventListener('keydown', this.key);
   }
 
@@ -134,6 +137,8 @@ export class GestureInput {
   }
 
   private down = (e: PointerEvent): void => {
+    this.fingers.add(e.pointerId);
+    if (this.fingers.size > 1) return this.cancelTrack();
     if (!this.want || this.track) return;
     this.track = {
       id: e.pointerId,
@@ -225,6 +230,7 @@ export class GestureInput {
   };
 
   private up = (e: PointerEvent): void => {
+    this.fingers.delete(e.pointerId);
     const t = this.track;
     const w = this.want;
     if (!t || e.pointerId !== t.id) return;
@@ -253,6 +259,11 @@ export class GestureInput {
     // rub / circle: lifting the finger starts the count over, without any penalty
     this.onProgress(0);
     if (dist < TAP_MAX_PX) this.onMiss();
+  };
+
+  private lift = (e: PointerEvent): void => {
+    this.fingers.delete(e.pointerId);
+    this.cancelTrack();
   };
 
   private cancelTrack = (): void => {

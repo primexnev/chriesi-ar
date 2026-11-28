@@ -27,8 +27,9 @@ const params = new URLSearchParams(location.search);
 const caps = detectCapabilities(params);
 const mode = chooseStartMode(caps, params);
 const showPerf = import.meta.env.DEV || params.has('perf');
-/** `?tracker=8thwall` tries the 8th Wall engine (image + room tracking) instead of MindAR. */
-const useXR8 = params.get('tracker') === '8thwall';
+/** The 8th Wall engine (image + room tracking: the scene stays in the room) is the default;
+ *  `?tracker=mindar` uses MindAR (image only, lighter download) instead. */
+const useXR8 = params.get('tracker') !== 'mindar';
 
 const stageEl = document.getElementById('stage')!;
 const uiEl = document.getElementById('ui')!;

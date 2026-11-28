@@ -21,6 +21,11 @@ import { TrackerError, withTimeout, type Tracker } from './types';
  *    agreeing new-size sightings mean SLAM restarted: the next matching sightings put it right.
  *  - The camera uses the engine's raw pose: filtering it lets the scene swim against the video.
  *
+ * Walking around the map: after the page has placed it, the family can make it bigger with two
+ * fingers and put it on the floor («Auf den Boden», then a tap on the floor; the engine's hit test
+ * finds the spot). SLAM holds it there while they walk through it. Size and place are kept relative
+ * to the page, so a SLAM restart that the page puts right keeps them. «Aufs Heft» goes back.
+ *
  * URL options: ?move=35 ?turn=8 (re-place thresholds in mm and degrees)
  */
 const ENGINE_URL = `${import.meta.env.BASE_URL}vendor/8thwall/xr.js`;
@@ -48,6 +53,9 @@ const JUMP = 0.35; // camera moving more than this many spread widths in one fra
 const PAIR_MS = 120; // two page sightings this close count as "seen at the same moment"
 const PAIR_N = 60; // the left-right offset is the mean of up to this many pairs
 const SLAM_WAIT_MS = 25_000; // after this, sightings count even if SLAM never reported NORMAL
+const ROOM_MAX = 12; // the map can grow to this many times its size on the page
+const FLOOR_SCALE = 3; // put on the floor, the map is at least this big (≈ 3 m across: walk through it)
+const TAP_PX = 24; // a touch that moves less than this is a tap (to pick the floor spot)
 
 /** Camera clip planes (engine units; the spread is a few tenths of a unit wide). */
 const NEAR = 0.01;
@@ -91,6 +99,7 @@ interface XR8Api {
   XrController: {
     pipelineModule(): unknown;
     configure(o: { imageTargetData?: unknown[]; disableWorldTracking?: boolean }): void;
+    hitTest?(x: number, y: number, include?: string[]): Array<{ type: string; position: XYZ }>;
     updateCameraProjectionMatrix(o: {
       origin: XYZ;
       facing: XYZ & { w: number };
@@ -234,6 +243,15 @@ export class XR8Tracker implements Tracker {
   private readonly lastRaw: Record<string, { pose: Sighting; at: number }> = {};
   private lastUpdate = 0;
 
+  /** The family's own size and place for the map, on top of the page's pose: `scale` times the
+   *  page size, `offset` in spread units of the page, turned with it. */
+  private readonly room = { scale: 1, offset: new Vector3() };
+  private readonly fingers = new Map<number, { x: number; y: number; x0: number; y0: number }>();
+  private pinchDist = 0;
+  private placeMode = false;
+  private ui: { root: HTMLElement; floor: HTMLButtonElement; page: HTMLButtonElement; hint: HTMLElement } | null = null;
+  private readonly tmpOff = new Vector3();
+
   private readonly tmpQ = new Quaternion();
   private readonly topV = new Vector3();
   private readonly normV = new Vector3();
@@ -283,6 +301,7 @@ export class XR8Tracker implements Tracker {
     this.canvas.width = Math.round(this.container.clientWidth * dpr);
     this.canvas.height = Math.round(this.container.clientHeight * dpr);
     this.container.appendChild(this.canvas);
+    this.bindRoomInput();
 
     const started = new Promise<void>((resolve, reject) => {
       const onImage = (d: ImageDetail) => {
@@ -519,6 +538,7 @@ export class XR8Tracker implements Tracker {
     this.settleScale = true;
     this.holder.visible = true;
     this.applyCurrent();
+    this.showRoomUi();
     this.foundCbs.forEach((cb) => cb());
     if (!this.hold && this.visible.size === 0) this.lostCbs.forEach((cb) => cb());
   }
@@ -595,9 +615,127 @@ export class XR8Tracker implements Tracker {
 
   private applyCurrent(): void {
     const c = this.current!;
-    this.holder.position.copy(c.pos);
+    const off = this.tmpOff.copy(this.room.offset).multiplyScalar(c.s).applyAxisAngle(UP, c.yaw);
+    this.holder.position.copy(c.pos).add(off);
     this.holder.rotation.set(0, c.yaw, 0);
-    this.holder.scale.setScalar(c.s);
+    this.holder.scale.setScalar(c.s * this.room.scale);
+  }
+
+  // ---------- the family's own size and place: pinch, «Auf den Boden», «Aufs Heft»
+
+  private bindRoomInput(): void {
+    const el = this.container;
+    // capture: a tap that picks the floor spot must not also count as a tap in the game
+    el.addEventListener('pointerdown', this.fingerDown, true);
+    el.addEventListener('pointermove', this.fingerMove, true);
+    el.addEventListener('pointerup', this.fingerUp, true);
+    el.addEventListener('pointercancel', this.fingerUp, true);
+  }
+
+  private fingerDown = (e: PointerEvent): void => {
+    if (!this.placed || (e.target as HTMLElement).closest?.('.room-ctl')) return;
+    this.fingers.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY });
+    if (this.fingers.size === 2) this.pinchDist = this.spread();
+    if (this.placeMode) e.stopImmediatePropagation();
+  };
+
+  private fingerMove = (e: PointerEvent): void => {
+    const f = this.fingers.get(e.pointerId);
+    if (!f) return;
+    f.x = e.clientX;
+    f.y = e.clientY;
+    if (this.fingers.size !== 2 || !this.current) return;
+    const d = this.spread();
+    if (this.pinchDist > 10 && d > 10) {
+      this.room.scale = MathUtils.clamp((this.room.scale * d) / this.pinchDist, 1, ROOM_MAX);
+      this.applyCurrent();
+    }
+    this.pinchDist = d;
+  };
+
+  private fingerUp = (e: PointerEvent): void => {
+    const f = this.fingers.get(e.pointerId);
+    if (!f) return;
+    const alone = this.fingers.size === 1;
+    this.fingers.delete(e.pointerId);
+    if (!this.placeMode) return;
+    e.stopImmediatePropagation();
+    if (alone && e.type === 'pointerup' && Math.hypot(e.clientX - f.x0, e.clientY - f.y0) < TAP_PX) this.putOnFloor(e.clientX, e.clientY);
+  };
+
+  private spread(): number {
+    const [a, b] = [...this.fingers.values()];
+    return a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
+  }
+
+  /** The tapped spot on the floor (engine hit test): the map's centre goes there. */
+  private putOnFloor(x: number, y: number): void {
+    const xr = this.xr;
+    const c = this.current;
+    if (!xr?.XrController.hitTest || !c) return this.setHint('Das geht auf diesem Handy leider nicht.');
+    const rect = this.container.getBoundingClientRect();
+    let hits: Array<{ type: string; position: XYZ }> = [];
+    try {
+      hits = xr.XrController.hitTest((x - rect.left) / rect.width, (y - rect.top) / rect.height, ['DETECTED_SURFACE', 'FEATURE_POINT']) ?? [];
+    } catch {
+      hits = [];
+    }
+    // a found surface first; feature points only below the page (the floor, not a wall or the table edge)
+    const hit = hits.find((h) => h.type === 'DETECTED_SURFACE') ?? hits.find((h) => h.type === 'FEATURE_POINT' && h.position.y < c.pos.y - 0.05 * c.s);
+    if (!hit) return this.setHint('Zeig den Boden etwas länger und tippe nochmal.');
+    const p = new Vector3(hit.position.x, hit.position.y, hit.position.z);
+    this.room.offset.copy(p.sub(c.pos)).applyAxisAngle(UP, -c.yaw).divideScalar(c.s);
+    this.room.scale = Math.max(this.room.scale, FLOOR_SCALE);
+    this.applyCurrent();
+    this.setPlaceMode(false);
+    this.setHint('Jetzt kannst du durch Zug laufen!', 2500);
+  }
+
+  private setPlaceMode(on: boolean): void {
+    this.placeMode = on;
+    this.ui?.floor.classList.toggle('is-on', on);
+    if (on) this.setHint('Tippe auf den Boden, wo Zug stehen soll.');
+    else this.setHint('');
+  }
+
+  private hintTimer = 0;
+  private setHint(text: string, ms = 0): void {
+    const h = this.ui?.hint;
+    if (!h) return;
+    clearTimeout(this.hintTimer);
+    h.textContent = text;
+    h.hidden = !text;
+    if (ms) this.hintTimer = window.setTimeout(() => (h.hidden = true), ms);
+  }
+
+  private showRoomUi(): void {
+    if (this.ui) return;
+    const root = document.createElement('div');
+    root.className = 'room-ctl';
+    const button = (label: string, title: string) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = label;
+      b.title = title;
+      b.addEventListener('pointerdown', (e) => e.stopPropagation());
+      root.append(b);
+      return b;
+    };
+    const floor = button('Auf den Boden', 'Zug auf den Boden stellen und hindurchlaufen');
+    const page = button('Aufs Heft', 'Zug wieder aufs Heft stellen');
+    const hint = document.createElement('p');
+    hint.className = 'room-hint';
+    root.append(hint);
+    floor.addEventListener('click', () => this.setPlaceMode(!this.placeMode));
+    page.addEventListener('click', () => {
+      this.room.scale = 1;
+      this.room.offset.set(0, 0, 0);
+      this.setPlaceMode(false);
+      if (this.current) this.applyCurrent();
+    });
+    this.container.append(root);
+    this.ui = { root, floor, page, hint };
+    this.setHint('Mit zwei Fingern machst du Zug grösser.', 3500);
   }
 
   stop(): void {
@@ -612,5 +750,12 @@ export class XR8Tracker implements Tracker {
     }
     this.renderer_?.dispose();
     this.canvas.remove();
+    this.ui?.root.remove();
+    this.ui = null;
+    const el = this.container;
+    el.removeEventListener('pointerdown', this.fingerDown, true);
+    el.removeEventListener('pointermove', this.fingerMove, true);
+    el.removeEventListener('pointerup', this.fingerUp, true);
+    el.removeEventListener('pointercancel', this.fingerUp, true);
   }
 }
