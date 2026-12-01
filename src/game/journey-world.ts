@@ -1,7 +1,7 @@
 import {
   Box3,
   BoxGeometry,
-  type BufferGeometry,
+  BufferGeometry,
   CanvasTexture,
   CatmullRomCurve3,
   CircleGeometry,
@@ -9,6 +9,8 @@ import {
   ConeGeometry,
   Curve,
   CylinderGeometry,
+  DoubleSide,
+  Float32BufferAttribute,
   Group,
   IcosahedronGeometry,
   InstancedMesh,
@@ -30,7 +32,8 @@ import {
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { Models } from '../scenes/shared/models';
 import { PALETTE } from '../scenes/shared/palette';
-import { card, cherry, cherryTree, clockTower, fountain, house, mat, mesh, patch, ribbon, rng, starling, startArch } from '../scenes/shared/placeholders';
+import { card, cherry, cherryTree, clockTower, fountain, house, mat, mesh, ribbon, rng, starling, startArch } from '../scenes/shared/placeholders';
+import { lakeShip, rowboat, sailboat, swan } from './journey-boats';
 import { buildTerrain } from './journey-terrain';
 import { gameLadder } from './runner';
 
@@ -98,6 +101,22 @@ const OLD_TOWN_PAVING: Array<[number, number]> = [
   [-7, -3], [11.5, -5.5], [14.8, 2], [13.5, 9], [8, 8.5], [0, 10.5], [-6.5, 9], [-7.8, 3],
 ];
 const PATH_WIDTH = 2.6;
+/**
+ * The town's paving: one round plaza over the old town and both squares, laid in rings of
+ * stones (no stone on top of another). Paths and lanes run across it in a warmer, lighter stone
+ * with a dark kerb, so they still read as streets. x, z, radius in metres.
+ */
+const PLAZA = { x: 3.5, z: 7, r: 13.5 };
+const PLAZA_Y = 0.08;
+const PLAZA_STONE = [0xaaa296, 0x9f978b, 0xb3ab9e, 0x968e83, 0xa69c8c];
+const STREET_STONE = [0xeadcbf, 0xe0d0b0, 0xf0e4ca, 0xdccaa6];
+const KERB_STONE = 0x7a7064;
+const inPlaza = (x: number, z: number, pad = 0) => Math.hypot(x - PLAZA.x, z - PLAZA.z) < PLAZA.r + pad;
+/** Top of the lake's water (the lake card: 0.05 thick at y = 0.02). */
+const WATER_TOP = 0.07;
+/** The lake ship's run: up and down the lake beyond the board's west edge (metres). */
+const SHIP_X = -42;
+const SHIP_RUN = 18;
 /**
  * The places of the narrated story (Abdullah's Erzählskript) off the race path, so story and race
  * share one map: x, z and the clearing kept around each, in metres.
@@ -324,6 +343,55 @@ function mill(): Group {
   return g;
 }
 
+/**
+ * The round plaza: rings of stones from the middle out, each ring offset by half a stone like
+ * laid paving, one mesh with a colour per stone. `street(x, z)` > 0 inside a street (lighter
+ * stone), just outside it a dark kerb.
+ */
+function plaza(street: (x: number, z: number) => number): Mesh {
+  const STONE = 0.45;
+  const pos: number[] = [], col: number[] = [];
+  const c = new Color();
+  const rand = rng(911);
+  const rings = Math.ceil(PLAZA.r / STONE);
+  for (let i = 0; i < rings; i++) {
+    const r0 = i * STONE, r1 = Math.min(PLAZA.r, (i + 1) * STONE);
+    const n = Math.max(6, Math.round((2 * Math.PI * (r0 + r1)) / 2 / STONE));
+    const off = (i % 2) * 0.5;
+    for (let k = 0; k < n; k++) {
+      const a0 = ((k + off) / n) * Math.PI * 2, a1 = ((k + 1 + off) / n) * Math.PI * 2;
+      const am = (a0 + a1) / 2, rm = (r0 + r1) / 2;
+      const x = PLAZA.x + Math.cos(am) * rm, z = PLAZA.z + Math.sin(am) * rm;
+      const inStreet = street(x, z);
+      const tone = inStreet > 0 ? STREET_STONE : inStreet > -0.4 ? [KERB_STONE] : PLAZA_STONE;
+      c.setHex(tone[Math.floor(rand() * tone.length)]);
+      const p = (r: number, a: number) => [PLAZA.x + Math.cos(a) * r, PLAZA_Y, PLAZA.z + Math.sin(a) * r];
+      const A = p(r0, a0), B = p(r0, a1), C = p(r1, a1), D = p(r1, a0);
+      if (i === 0) pos.push(...A, ...D, ...C);
+      else pos.push(...A, ...D, ...C, ...A, ...C, ...B);
+      for (let q = 0; q < (i === 0 ? 3 : 6); q++) col.push(c.r, c.g, c.b);
+    }
+  }
+  // the rim: one ring of kerb stones standing a little proud, closing the plaza off from the grass
+  const RIM = 0.35, rimN = Math.round((2 * Math.PI * PLAZA.r) / 0.6);
+  for (let k = 0; k < rimN; k++) {
+    const a0 = (k / rimN) * Math.PI * 2, a1 = ((k + 1) / rimN) * Math.PI * 2;
+    const p = (r: number, a: number, y: number) => [PLAZA.x + Math.cos(a) * r, y, PLAZA.z + Math.sin(a) * r];
+    const A = p(PLAZA.r, a0, PLAZA_Y), B = p(PLAZA.r, a1, PLAZA_Y), C = p(PLAZA.r + RIM, a1, PLAZA_Y), D = p(PLAZA.r + RIM, a0, PLAZA_Y);
+    const E = p(PLAZA.r + RIM, a1, 0), G = p(PLAZA.r + RIM, a0, 0);
+    pos.push(...A, ...D, ...C, ...A, ...C, ...B, ...D, ...G, ...E, ...D, ...E, ...C);
+    c.setHex(k % 2 ? KERB_STONE : 0x9a8f7e);
+    for (let q = 0; q < 12; q++) col.push(c.r, c.g, c.b);
+  }
+  const geo = new BufferGeometry();
+  geo.setAttribute('position', new Float32BufferAttribute(pos, 3));
+  geo.setAttribute('color', new Float32BufferAttribute(col, 3));
+  geo.computeVertexNormals();
+  const m = new Mesh(geo, new MeshLambertMaterial({ vertexColors: true, flatShading: true, side: DoubleSide }));
+  m.name = 'plaza';
+  return m;
+}
+
 export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = true): JourneyWorld {
   const root = new Group();
   root.name = 'journey';
@@ -386,39 +454,50 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
   root.add(lake);
   // the Alps behind the board, the Zugerberg to the east, low meadows in front
   root.add(buildTerrain(MAP_HALF_W, MAP_HALF_D, shoreX).group);
+  // sailboats and a rowing boat on the lake, the lake ship cruising further out
   const boats: Object3D[] = [];
   const BOATS: Array<[number, number, number]> = [
     [-27, -12, 1.4], [-22.5, 0, 1.1], [-18, 12, 1.6], [-31, 6, -0.6], [-25, -20, 2.2], [-30, 18, 0.4],
   ];
   for (let i = 0; i < BOATS.length; i++) {
-    const boat = new Group();
-    const hull = mesh(new BoxGeometry(1.6, 0.35, 0.7), PALETTE.wood);
-    hull.position.y = 0.18;
-    const sail = mesh(new ConeGeometry(0.6, 1.6, 3), PALETTE.cream);
-    sail.position.y = 1.1;
-    boat.add(hull, sail);
-    boat.position.set(BOATS[i][0], 0, BOATS[i][1]);
+    const boat = i === 2 ? rowboat() : sailboat(i);
+    boat.position.set(BOATS[i][0], WATER_TOP, BOATS[i][1]);
     boat.rotation.y = BOATS[i][2];
     boat.userData.bob = i;
     root.add(boat);
     boats.push(boat);
   }
+  const ship = lakeShip();
+  ship.userData.bob = 7;
+  // where it starts (the clock moves it from there): mid-lake, heading up the lake
+  ship.position.set(SHIP_X, WATER_TOP, 0);
+  ship.rotation.y = Math.PI / 2;
+  root.add(ship);
   for (let i = 0; i < 3; i++) {
-    const swan = mesh(new SphereGeometry(0.3, 5, 4), 0xffffff);
-    swan.scale.set(1.4, 0.8, 0.9);
-    swan.position.set(-11.5 * F - 1 - i * 0.9, 0.15, 4 * F + i * 0.7);
-    root.add(swan);
+    const bird = swan();
+    bird.position.set(-11.5 * F - 1 - i * 0.9, WATER_TOP, 4 * F + i * 0.7);
+    bird.rotation.y = 2.4 + i * 0.3;
+    root.add(bird);
   }
 
   // ---- the mill below the orchards
   put(models.get(models.has('zugMill') ? 'zugMill' : 'mill', mill), -1.2 * F, -10.5 * F, 3.2);
 
-  // ---- ground: paving for Kolinplatz and Landsgemeindeplatz, then the path on top
-  const kolin = patch(6.5 * F, 5 * F, PALETTE.stone, 3);
-  kolin.position.set(5 * F, 0.03, 9.5 * F);
-  const landsgemeinde = patch(5 * F, 4 * F, PALETTE.stone, 4);
-  landsgemeinde.position.set(-3 * F, 0.03, 10.5 * F);
-  root.add(kolin, landsgemeinde);
+  // ---- ground: one round plaza of stone for the town; the paths outside it are ribbons
+  root.add(plaza((x, z) => {
+    const segDist = (ax: number, az: number, bx: number, bz: number) => {
+      const dx = bx - ax, dz = bz - az;
+      const t = MathUtils.clamp(((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz), 0, 1);
+      return Math.hypot(x - ax - t * dx, z - az - t * dz);
+    };
+    const lane = (pts: Array<[number, number]>) => Math.min(...pts.slice(1).map((p, i) => segDist(pts[i][0], pts[i][1], p[0], p[1])));
+    // how far inside a street the stone is (> 0 inside, < 0 outside), the widest street wins
+    return Math.max(
+      PATH_WIDTH / 2 - distToPath(x, z),
+      ...OLD_TOWN_LANES.map(([a, b]) => 0.7 - lane([a, b])),
+      ...STORY_LANES.filter((l) => l.stone).map((l) => 0.75 - lane(l.pts)),
+    );
+  }));
 
   // ---- the path: cobblestones in the old town and on the promenade, a dirt track in between
   const townEnd = sNear(13.5 * F, -2.6 * F);
@@ -428,21 +507,44 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
     [townEnd, promenade, false],
     [promenade, length, true],
   ];
+  /** The stretches (u0 … u1 of `curve`) that lie outside the plaza: only those get a ribbon. */
+  const outsidePlaza = (curve: Curve<Vector3>, u0: number, u1: number, len: number) => {
+    const runs: Array<[number, number]> = [];
+    const steps = Math.max(2, Math.ceil(((u1 - u0) * len) / 0.1));
+    let from: number | null = null;
+    for (let k = 0; k <= steps; k++) {
+      const u = u0 + ((u1 - u0) * k) / steps;
+      const p = curve.getPointAt(u);
+      const out = !inPlaza(p.x, p.z, 0.36);
+      if (out && from === null) from = u;
+      if ((!out || k === steps) && from !== null) {
+        if (u - from > 1e-3) runs.push([from, u]);
+        from = null;
+      }
+    }
+    return runs;
+  };
   for (const [s0, s1, stone] of segments) {
-    const sub = new SubPath(path, s0 / length, s1 / length);
-    const n = Math.max(8, Math.round((s1 - s0) / 0.5));
-    root.add(
-      ribbon(sub, PATH_WIDTH + 0.5, stone ? 0xa79f90 : 0x9c7a4c, n, 0.05),
-      ribbon(sub, PATH_WIDTH, stone ? 0xd6cdbb : 0xc49a62, n, 0.07),
-    );
+    for (const [u0, u1] of outsidePlaza(path, s0 / length, s1 / length, length)) {
+      const sub = new SubPath(path, u0, u1);
+      const n = Math.max(4, Math.round(((u1 - u0) * length) / 0.5));
+      root.add(
+        ribbon(sub, PATH_WIDTH + 0.5, stone ? 0xa79f90 : 0x9c7a4c, n, 0.05),
+        ribbon(sub, PATH_WIDTH, stone ? 0xd6cdbb : 0xc49a62, n, 0.07),
+      );
+    }
   }
   // the story's footpaths: narrower, a little below the race path where they meet it
   STORY_LANES.forEach(({ stone }, i) => {
-    const n = Math.max(8, Math.round(laneCurves[i].getLength() / 0.5));
-    root.add(
-      ribbon(laneCurves[i], 1.9, stone ? 0xa79f90 : 0x9c7a4c, n, 0.045),
-      ribbon(laneCurves[i], 1.5, stone ? 0xd6cdbb : 0xc49a62, n, 0.065),
-    );
+    const len = laneCurves[i].getLength();
+    for (const [u0, u1] of outsidePlaza(laneCurves[i], 0, 1, len)) {
+      const sub = new SubPath(laneCurves[i], u0, u1);
+      const n = Math.max(4, Math.round(((u1 - u0) * len) / 0.5));
+      root.add(
+        ribbon(sub, 1.9, stone ? 0xa79f90 : 0x9c7a4c, n, 0.045),
+        ribbon(sub, 1.5, stone ? 0xd6cdbb : 0xc49a62, n, 0.065),
+      );
+    }
   });
   // cobbles thin out into the dirt over BLEND metres, so the town ends softly
   const BLEND = 6;
@@ -501,7 +603,9 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
         for (let k = 0; k < 5; k++) r();
       }
   }
-  root.add(scatter(new BoxGeometry(1, 0.05, 1), cobbles), scatter(new IcosahedronGeometry(0.12, 0), pebbles));
+  // the plaza is the town's stone now: no loose cobbles on top of it; pebbles only on dirt out of town
+  void cobbles;
+  root.add(scatter(new IcosahedronGeometry(0.12, 0), pebbles.filter((p) => !inPlaza(p.m.elements[12], p.m.elements[14], 0.5))));
 
   // ---- Kolinplatz: Zytturm, Kolin fountain, chapel, start arch
   // the Zytturm joins the house row along the lane further down (as the real one stands in its row)
@@ -669,17 +773,12 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
     ringPts.push(new Vector3(5 * F + Math.cos(a) * 6.5 * F * 0.9, 0, 9.5 * F + Math.sin(a) * 5 * F * 0.9));
   }
   houseRow(new CatmullRomCurve3(ringPts, true), -1, 0.3);
-  // the whole old town is paved, as in Zug: no meadow between the rows
-  const paving = card(OLD_TOWN_PAVING.map(([x, z]): [number, number] => [x, -z]), 0.02, 0xd2c7b2);
-  paving.rotation.x = -Math.PI / 2;
-  paving.position.y = 0.03;
-  root.add(paving);
+  // the whole old town is paved by the round plaza, as in Zug: no meadow between the rows
   // the old-town lanes between the lake and the lane: narrow, paved like the path
   const LANE_W = 1.4;
   const lanes = OLD_TOWN_LANES.map(([[x0, z0], [x1, z1]]) => new LineCurve3(new Vector3(x0, 0, z0), new Vector3(x1, 0, z1)));
   for (const l of lanes) {
-    root.add(ribbon(l, LANE_W, 0xd6cdbb, 16, 0.06));
-    // nothing else stands in the lane
+    // the lane is drawn into the plaza; nothing else stands in it
     for (let u = 0; u <= 1; u += 0.04) {
       const p = l.getPointAt(u);
       occupied.push([p.x, p.z, LANE_W / 2]);
@@ -730,7 +829,7 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
       const x = (gx + (Math.abs(gz) % 2) / 2) * GRID;
       if ((inPaving(x, z) || inSquare(x, z)) && clear(x, z)) townCobbles.push(stoneAt(x, 0.075, z, 0, 0.46, COBBLE, 0.46, cr));
     }
-  root.add(scatter(new BoxGeometry(1, 0.05, 1), townCobbles));
+  void townCobbles; // laid out as before (keeps the random draws), the plaza paves the town
   for (const q of plans) occupied.push([q.x, q.z, Math.max(q.hx, q.hz)]);
 
   // ---- Landsgemeindeplatz: the Chriesi-Chuchi at the end, Chriesimärt stalls around it
@@ -1120,9 +1219,14 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
     update(dt, t) {
       for (const v of villagers) v.arm.rotation.z = -2.3 + Math.sin(t * 5 + v.phase) * 0.45;
       for (const b of boats) {
-        b.position.y = Math.sin(t * 1.4 + b.userData.bob * 2) * 0.08;
-        b.rotation.z = Math.sin(t * 1.1 + b.userData.bob) * 0.05;
+        b.position.y = WATER_TOP + Math.sin(t * 1.4 + b.userData.bob * 2) * 0.05;
+        b.rotation.z = Math.sin(t * 1.1 + b.userData.bob) * 0.04;
+        b.rotation.x = Math.sin(t * 0.9 + b.userData.bob * 1.7) * 0.05;
       }
+      // the lake ship goes up and down the lake beyond the board, turning at each end
+      const a = t * 0.035;
+      ship.position.set(SHIP_X + Math.sin(a * 2) * 1.5, WATER_TOP + Math.sin(t * 1.2) * 0.03, Math.sin(a) * SHIP_RUN);
+      ship.rotation.y = Math.atan2(-Math.cos(a) * SHIP_RUN, Math.cos(a * 2) * 3) ;
       if (wheel) wheel.rotation.x += dt * 0.8;
       for (const b of birds) {
         const { r: cr, h, phase, speed } = b.userData.circle as { r: number; h: number; phase: number; speed: number };
