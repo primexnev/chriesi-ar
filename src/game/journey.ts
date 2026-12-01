@@ -102,20 +102,33 @@ const LIVELY_NEAR_START = 14;
 /** Our GLB models used on the map (the rest of the library is for the story). */
 const MAP_MODELS = ['clockTower', 'house_0', 'house_1', 'house_2', 'fountain', 'startArch', 'alps', 'zugerberg', 'marketStall', 'church', 'mill', 'zugHouseA', 'zugHouseB', 'zugHouseC', 'zugHouseD', 'zugHouseE', 'zytturm', 'zugChuchi', 'zugMill', 'zugStall', 'zugRaceSign', 'starling', 'zugStMichael', 'zugLiebfrauen', 'zugStVerena'];
 
+/** The map's models, kept for the next game on the same renderer (from the story, «Spiel starten»
+ *  again only waits for the start card, not for the download and decoding). */
+let loaded: { renderer: unknown; library: AssetLibrary; ready: Promise<void> } | null = null;
+
 export async function runJourney(opts: GameOptions): Promise<void> {
   opts.music?.preload();
-  const library = new AssetLibrary(opts.stage.tracker!.renderer);
+  const renderer = opts.stage.tracker!.renderer;
+  if (loaded?.renderer !== renderer) {
+    const library = new AssetLibrary(renderer);
+    loaded = { renderer, library, ready: loadMapModels(library) };
+  }
+  const { library, ready } = loaded;
+  await ready;
+  for (;;) {
+    const choice = await playJourney(opts, library);
+    if (choice === 'story') break;
+  }
+}
+
+function loadMapModels(library: AssetLibrary): Promise<void> {
   const story = modelUrls();
-  await library.loadAll({
+  return library.loadAll({
     ...Object.fromEntries(MAP_MODELS.map((k) => [k, story[k]])),
     raceRunner: gameModelUrls().raceRunner,
     raceRunnerGirl: gameModelUrls().raceRunnerGirl,
     ...Object.fromEntries(SUPPORTERS.map((k) => [k, gameModelUrls()[k]])),
   });
-  for (;;) {
-    const choice = await playJourney(opts, library);
-    if (choice === 'story') break;
-  }
 }
 
 let runnerRef: Runner | null = null;
@@ -474,7 +487,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   cart.position.add(new Vector3(-LANE, 0, 0).applyAxisAngle(new Vector3(0, 1, 0), cart.rotation.y));
 
   // the last obstacle before the finish: one more low garland to duck under
-  const garland3S = at(world.stops.cat, makeGarland(1.45));
+  const garland3S = at(world.stops.lastGarland, makeGarland(1.45));
 
   /** A side step must go across the path on screen (with the camera of that moment): +1 / −1
    *  along `obj`'s own x, or 0 for a stroke mostly along the path. `free`: only that side counts. */

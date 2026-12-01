@@ -291,7 +291,8 @@ export class XR8Tracker implements Tracker {
 
   async start(): Promise<void> {
     await requestCamera();
-    const [xr, targets] = await Promise.all([loadEngine(), loadTargets()]);
+    // ≈ 6.6 MB on the first visit: on a slow line the 3D view is better than an endless wait
+    const [xr, targets] = await withTimeout(Promise.all([loadEngine(), loadTargets()]), CONFIG.arLoadTimeoutMs);
     this.xr = xr;
     this.crops = Object.fromEntries(targets.map((t) => [t.name, t.properties]));
     this.t0 = performance.now();
@@ -680,8 +681,9 @@ export class XR8Tracker implements Tracker {
     } catch {
       hits = [];
     }
-    // a found surface first; feature points only below the page (the floor, not a wall or the table edge)
-    const hit = hits.find((h) => h.type === 'DETECTED_SURFACE') ?? hits.find((h) => h.type === 'FEATURE_POINT' && h.position.y < c.pos.y - 0.05 * c.s);
+    // a found surface first; feature points not above the page (the floor, or the floor the magazine
+    // lies on; not a wall or a shelf higher up)
+    const hit = hits.find((h) => h.type === 'DETECTED_SURFACE') ?? hits.find((h) => h.type === 'FEATURE_POINT' && h.position.y < c.pos.y + 0.05 * c.s);
     if (!hit) return this.setHint('Zeig den Boden etwas länger und tippe nochmal.');
     const p = new Vector3(hit.position.x, hit.position.y, hit.position.z);
     this.room.offset.copy(p.sub(c.pos)).applyAxisAngle(UP, -c.yaw).divideScalar(c.s);

@@ -238,8 +238,9 @@ async function start3D(): Promise<void> {
 
   // `?era=1…7` jumps to a page of the chronicle (review); the replay always plays everything.
   let startEra = Math.min(7, Math.max(0, Number(params.get('era')) || 0));
-  // `?game` skips the story and goes straight to the game (review / testing).
-  if (params.has('game')) for (;;) await playGame(stage);
+  // `?game` skips the story and goes straight to the game (review / testing); its «Zur Geschichte»
+  // then leads into the story like everywhere else (the game itself loops on «Nochmal»).
+  if (params.has('game')) await playGame(stage);
   for (;;) {
     const world =
       params.get('story') === 'harvest'

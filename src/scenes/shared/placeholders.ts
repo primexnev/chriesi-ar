@@ -36,7 +36,9 @@ export function mat(color: number, opts: { side?: typeof DoubleSide; transparent
   const key = `${color}-${opts.side ?? 0}-${opts.transparent ?? false}`;
   let m = materials.get(key);
   if (!m) {
-    m = new MeshLambertMaterial({ color, flatShading: true, side: opts.side, transparent: opts.transparent });
+    m = new MeshLambertMaterial({ color, flatShading: true });
+    if (opts.side !== undefined) m.side = opts.side;
+    if (opts.transparent !== undefined) m.transparent = opts.transparent;
     materials.set(key, m);
   }
   return m;

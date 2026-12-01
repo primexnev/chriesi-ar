@@ -135,7 +135,8 @@ export interface Stops {
   gate: number;
   tree: number;
   log: number;
-  cat: number;
+  /** The last obstacle before the finish (a low garland). */
+  lastGarland: number;
 }
 
 /** Skin tones, hair colours and clothes for the villagers: the town is everyone's town. */
@@ -1107,7 +1108,7 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
     gate: sNear(19.5 * F, -7 * F),
     tree: treeS,
     cart: sNear(8 * F, -10.6 * F),
-    cat: sNear(-5.5 * F, 2.5 * F),
+    lastGarland: sNear(-5.5 * F, 2.5 * F),
   };
   // birds over Lake Zug (track 1: «Hörst du die Vögel?»), circling slowly
   const birds = [0, 1, 2, 3].map((i) => {

@@ -38,9 +38,13 @@ export class AudioEngine {
 
   /** Fetch + decode; resolves to null on any failure (subtitles still carry the story). */
   load(url: string): Promise<AudioBuffer | null> {
+    // not unlocked yet: nothing to decode with, and nothing remembered (the next call tries again)
+    if (!this.ctx) return Promise.resolve(null);
     let p = this.cache.get(url);
     if (!p) {
       p = (async () => {
+        // the network failed: forget it, so the next call tries again (a missing file stays
+        // remembered: the voice lines try .wav, .mp3, .m4a in turn)
         if (!this.ctx) return null;
         try {
           const res = await fetch(url);
@@ -48,12 +52,17 @@ export class AudioEngine {
           if (!res.ok || type.includes('text/html')) return null;
           return await this.ctx.decodeAudioData(await res.arrayBuffer());
         } catch {
-          return null;
+          return this.forget(url);
         }
       })();
       this.cache.set(url, p);
     }
     return p;
+  }
+
+  private forget(url: string): null {
+    this.cache.delete(url);
+    return null;
   }
 
   play(buffer: AudioBuffer, gain = 1): AudioBufferSourceNode | null {

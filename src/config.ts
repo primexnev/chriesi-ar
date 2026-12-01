@@ -14,6 +14,8 @@ export const CONFIG = {
 
   /** If the camera/AR pipeline is not running after this, fall back to the 3D view. */
   arStartTimeoutMs: 20_000,
+  /** 8th Wall engine + targets download (started on the start screen); longer: the 3D view instead. */
+  arLoadTimeoutMs: 30_000,
   /** Show the "switch to 3D view" escape button if the page was not found / lost for this long. */
   scanHelpAfterMs: 10_000,
   /** Grace period before a short tracking drop pauses the story (avoids flicker). */
