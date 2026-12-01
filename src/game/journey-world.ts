@@ -109,8 +109,12 @@ const PATH_WIDTH = 2.6;
 const PLAZA = { x: 3.5, z: 7, r: 13.5 };
 const PLAZA_Y = 0.08;
 const PLAZA_STONE = [0xaaa296, 0x9f978b, 0xb3ab9e, 0x968e83, 0xa69c8c];
-const STREET_STONE = [0xeadcbf, 0xe0d0b0, 0xf0e4ca, 0xdccaa6];
+/** Streets over the plaza: smooth bands in a warm stone, a darker edge either side. */
+const STREET = 0xc9bca2;
+const STREET_EDGE = 0x8f8474;
 const KERB_STONE = 0x7a7064;
+/** The Kolin fountain in the middle of the plaza, between the two old-town lanes. */
+const FOUNTAIN = { x: 4.25, z: 7, keep: 3.4 };
 const inPlaza = (x: number, z: number, pad = 0) => Math.hypot(x - PLAZA.x, z - PLAZA.z) < PLAZA.r + pad;
 /** Top of the lake's water (the lake card: 0.05 thick at y = 0.02). */
 const WATER_TOP = 0.07;
@@ -345,8 +349,8 @@ function mill(): Group {
 
 /**
  * The round plaza: rings of stones from the middle out, each ring offset by half a stone like
- * laid paving, one mesh with a colour per stone. `street(x, z)` > 0 inside a street (lighter
- * stone), just outside it a dark kerb.
+ * laid paving, one mesh with a colour per stone. The streets are smooth bands laid over it;
+ * `street(x, z)` > 0 inside one, where the rim opens to let it through.
  */
 function plaza(street: (x: number, z: number) => number): Mesh {
   const STONE = 0.45;
@@ -362,9 +366,8 @@ function plaza(street: (x: number, z: number) => number): Mesh {
       const a0 = ((k + off) / n) * Math.PI * 2, a1 = ((k + 1 + off) / n) * Math.PI * 2;
       const am = (a0 + a1) / 2, rm = (r0 + r1) / 2;
       const x = PLAZA.x + Math.cos(am) * rm, z = PLAZA.z + Math.sin(am) * rm;
-      const inStreet = street(x, z);
-      const tone = inStreet > 0 ? STREET_STONE : inStreet > -0.4 ? [KERB_STONE] : PLAZA_STONE;
-      c.setHex(tone[Math.floor(rand() * tone.length)]);
+      void x, z;
+      c.setHex(PLAZA_STONE[Math.floor(rand() * PLAZA_STONE.length)]);
       const p = (r: number, a: number) => [PLAZA.x + Math.cos(a) * r, PLAZA_Y, PLAZA.z + Math.sin(a) * r];
       const A = p(r0, a0), B = p(r0, a1), C = p(r1, a1), D = p(r1, a0);
       if (i === 0) pos.push(...A, ...D, ...C);
@@ -380,14 +383,21 @@ function plaza(street: (x: number, z: number) => number): Mesh {
     const A = p(PLAZA.r, a0, PLAZA_Y), B = p(PLAZA.r, a1, PLAZA_Y), C = p(PLAZA.r + RIM, a1, PLAZA_Y), D = p(PLAZA.r + RIM, a0, PLAZA_Y);
     const E = p(PLAZA.r + RIM, a1, 0), G = p(PLAZA.r + RIM, a0, 0);
     pos.push(...A, ...D, ...C, ...A, ...C, ...B, ...D, ...G, ...E, ...D, ...E, ...C);
-    c.setHex(k % 2 ? KERB_STONE : 0x9a8f7e);
+    // where the path crosses the rim it runs on in street stone, so plaza and track join
+    const am = (a0 + a1) / 2, rr = PLAZA.r + RIM / 2;
+    const open = street(PLAZA.x + Math.cos(am) * rr, PLAZA.z + Math.sin(am) * rr) > 0;
+    c.setHex(open ? STREET : k % 2 ? KERB_STONE : 0x9a8f7e);
     for (let q = 0; q < 12; q++) col.push(c.r, c.g, c.b);
   }
   const geo = new BufferGeometry();
   geo.setAttribute('position', new Float32BufferAttribute(pos, 3));
   geo.setAttribute('color', new Float32BufferAttribute(col, 3));
   geo.computeVertexNormals();
-  const m = new Mesh(geo, new MeshLambertMaterial({ vertexColors: true, flatShading: true, side: DoubleSide }));
+  // drawn over the tracks that run in under its edge (they lie only a centimetre lower)
+  const m = new Mesh(
+    geo,
+    new MeshLambertMaterial({ vertexColors: true, flatShading: true, side: DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }),
+  );
   m.name = 'plaza';
   return m;
 }
@@ -484,20 +494,22 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
   put(models.get(models.has('zugMill') ? 'zugMill' : 'mill', mill), -1.2 * F, -10.5 * F, 3.2);
 
   // ---- ground: one round plaza of stone for the town; the paths outside it are ribbons
-  root.add(plaza((x, z) => {
+  /** How far inside a street (x, z) lies, in metres (> 0 inside, < 0 outside): the race path,
+   *  the old-town lanes and the story's footpaths. The plaza draws them, no house stands on them. */
+  const streetDepth = (x: number, z: number) => {
     const segDist = (ax: number, az: number, bx: number, bz: number) => {
       const dx = bx - ax, dz = bz - az;
       const t = MathUtils.clamp(((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz), 0, 1);
       return Math.hypot(x - ax - t * dx, z - az - t * dz);
     };
     const lane = (pts: Array<[number, number]>) => Math.min(...pts.slice(1).map((p, i) => segDist(pts[i][0], pts[i][1], p[0], p[1])));
-    // how far inside a street the stone is (> 0 inside, < 0 outside), the widest street wins
     return Math.max(
       PATH_WIDTH / 2 - distToPath(x, z),
       ...OLD_TOWN_LANES.map(([a, b]) => 0.7 - lane([a, b])),
-      ...STORY_LANES.filter((l) => l.stone).map((l) => 0.75 - lane(l.pts)),
+      ...STORY_LANES.map((l) => 0.75 - lane(l.pts)),
     );
-  }));
+  };
+  root.add(plaza(streetDepth));
 
   // ---- the path: cobblestones in the old town and on the promenade, a dirt track in between
   const townEnd = sNear(13.5 * F, -2.6 * F);
@@ -507,15 +519,16 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
     [townEnd, promenade, false],
     [promenade, length, true],
   ];
-  /** The stretches (u0 … u1 of `curve`) that lie outside the plaza: only those get a ribbon. */
-  const outsidePlaza = (curve: Curve<Vector3>, u0: number, u1: number, len: number) => {
+  /** The stretches (u0 … u1 of `curve`) that lie outside the plaza (or inside it: `inside`). */
+  const outsidePlaza = (curve: Curve<Vector3>, u0: number, u1: number, len: number, inside = false) => {
     const runs: Array<[number, number]> = [];
     const steps = Math.max(2, Math.ceil(((u1 - u0) * len) / 0.1));
     let from: number | null = null;
     for (let k = 0; k <= steps; k++) {
       const u = u0 + ((u1 - u0) * k) / steps;
       const p = curve.getPointAt(u);
-      const out = !inPlaza(p.x, p.z, 0.36);
+      // the track runs on a little under the plaza's edge, so no grass shows where they meet
+      const out = inside ? inPlaza(p.x, p.z, 0.2) : !inPlaza(p.x, p.z, -1.5);
       if (out && from === null) from = u;
       if ((!out || k === steps) && from !== null) {
         if (u - from > 1e-3) runs.push([from, u]);
@@ -528,10 +541,9 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
     for (const [u0, u1] of outsidePlaza(path, s0 / length, s1 / length, length)) {
       const sub = new SubPath(path, u0, u1);
       const n = Math.max(4, Math.round(((u1 - u0) * length) / 0.5));
-      root.add(
-        ribbon(sub, PATH_WIDTH + 0.5, stone ? 0xa79f90 : 0x9c7a4c, n, 0.05),
-        ribbon(sub, PATH_WIDTH, stone ? 0xd6cdbb : 0xc49a62, n, 0.07),
-      );
+      // outside the plaza the path is one dirt track: the stone is all in the plaza
+      void stone;
+      root.add(ribbon(sub, PATH_WIDTH + 0.5, 0x9c7a4c, n, 0.05), ribbon(sub, PATH_WIDTH, 0xc49a62, n, 0.07));
     }
   }
   // the story's footpaths: narrower, a little below the race path where they meet it
@@ -546,6 +558,33 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
       );
     }
   });
+  // the streets over the plaza: smooth bands, drawn over its stones (they lie just above them)
+  const streetMats = new Map<number, MeshLambertMaterial>();
+  const streetMat = (color: number, lift: number) => {
+    let m = streetMats.get(color);
+    if (!m) {
+      m = new MeshLambertMaterial({ color, flatShading: true, polygonOffset: true, polygonOffsetFactor: -3 - lift * 100, polygonOffsetUnits: -6 - lift * 200 });
+      streetMats.set(color, m);
+    }
+    return m;
+  };
+  const streetBand = (curve: Curve<Vector3>, width: number, len: number, u0 = 0, u1 = 1) => {
+    for (const [a, b] of outsidePlaza(curve, u0, u1, len, true)) {
+      const sub = new SubPath(curve, a, b);
+      const n = Math.max(4, Math.round(((b - a) * len) / 0.4));
+      const edge = ribbon(sub, width + 0.4, STREET_EDGE, n, PLAZA_Y + 0.008);
+      edge.material = streetMat(STREET_EDGE, 0);
+      const band = ribbon(sub, width, STREET, n, PLAZA_Y + 0.016);
+      band.material = streetMat(STREET, 0.01);
+      root.add(edge, band);
+    }
+  };
+  streetBand(path, PATH_WIDTH, length);
+  for (const [[x0, z0], [x1, z1]] of OLD_TOWN_LANES) {
+    const l = new LineCurve3(new Vector3(x0, 0, z0), new Vector3(x1, 0, z1));
+    streetBand(l, 1.4, l.getLength());
+  }
+  STORY_LANES.forEach(({ stone }, i) => stone && streetBand(laneCurves[i], 1.5, laneCurves[i].getLength()));
   // cobbles thin out into the dirt over BLEND metres, so the town ends softly
   const BLEND = 6;
   const cobbleDensity = (s: number) => Math.min(1, Math.max(0, (Math.max(townEnd - s, s - promenade) + BLEND) / (2 * BLEND)));
@@ -612,7 +651,8 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
   const tower = models.get(models.has('zytturm') ? 'zytturm' : 'clockTower', () => scaled(clockTower(), 46));
   root.add(tower);
   const towerHeight = new Box3().setFromObject(tower).max.y;
-  put(models.get('fountain', () => scaled(fountain(), 55)), 2.8 * F, 8 * F, 1.8);
+  // the Kolin fountain in the middle of the plaza, with room round it (no house comes closer)
+  put(models.get('fountain', () => scaled(fountain(), 55)), FOUNTAIN.x, FOUNTAIN.z, 1.8);
   // the old generated chapel gives way to a low-poly Zug house once those are loaded
   // the Liebfrauenkapelle beside the start (the story's chapel); a Zug house or the old chapel without it
   const chapelKey = ['zugLiebfrauen', 'zugHouseD', 'church'].find((k) => models.has(k)) ?? 'church';
@@ -673,6 +713,7 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
   const et0 = path.getTangentAt(1);
   const kept: Array<[number, number, number]> = [
     ...storyKept,
+    [FOUNTAIN.x, FOUNTAIN.z, FOUNTAIN.keep],
     [end0.x + et0.x * 5, end0.z + et0.z * 5, 5.5],
     ...STALL_SPOTS.map(([x, z]): [number, number, number] => [x, z, 2.2]),
   ];
@@ -711,6 +752,16 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
    * A row of houses along `curve` on side `k` (+1 left, −1 right of the walking direction),
    * fronts `gap` metres from the curve, each house touching the next.
    */
+  /** A house plan that reaches into a street (checked round its walls and inside; the kerb may run under its front). */
+  const onStreet = (q: { x: number; z: number; hx: number; hz: number; a: number }) => {
+    const c = Math.cos(q.a), sn = Math.sin(q.a);
+    for (const u of [-1, -0.5, 0, 0.5, 1])
+      for (const v of [-1, -0.5, 0, 0.5, 1]) {
+        const lx = u * q.hx, lz = v * q.hz;
+        if (streetDepth(q.x + lx * c + lz * sn, q.z - lx * sn + lz * c) > 0) return true;
+      }
+    return false;
+  };
   const houseRow = (curve: Curve<Vector3>, k: 1 | -1, gap: number, from = 0, to = 1) => {
     const len = curve.getLength();
     const others = occupied.length; // circles of everything placed before the houses
@@ -733,7 +784,8 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
         !inLake(x, z, rad) &&
         occupied.slice(0, others).every(([ox, oz, or]) => Math.hypot(ox - x, oz - z) > or + rad * 0.75) &&
         kept.every(([kx, kz, kr]) => Math.hypot(kx - x, kz - z) > kr + rad * 0.85) &&
-        plans.every((q) => !overlaps(plan, q));
+        plans.every((q) => !overlaps(plan, q)) &&
+        !onStreet(plan);
       if (clear) {
         h.position.set(x, 0, z);
         h.rotation.y = a;
