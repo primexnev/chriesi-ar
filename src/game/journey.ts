@@ -63,7 +63,8 @@ const LANE = 1.25;
 /** After this long without the gesture, the «Weiter» button appears. */
 const HELP_AFTER_MS = 9000;
 /** A move the child already knows: its hint shows only after this long without the gesture. */
-const QUIET_HINT_MS = 4000;
+/** A move the child knows: its hint comes only if the walker has stood at the obstacle this long. */
+const ARRIVE_HINT_MS = 600;
 /** Practice obstacles (metres along the path): a second garland and log, between the cheering children. */
 const PRACTICE = { garland: 56, log: 85.6 };
 const CHERRIES = 5;
@@ -82,11 +83,17 @@ type Step = (s: number) => Promise<void>;
  *  child can do it early and the walker never has to stop; `act` plays it out at the obstacle. */
 interface Move {
   at: number;
+  /** The move it teaches (each is explained once, the first time it comes). */
+  move: Learn;
   ask: () => Promise<void>;
   act: Step;
 }
-/** How far before an obstacle (metres) its hint appears and the move already counts. */
-const LEAD = 7;
+type Learn = 'up' | 'down' | 'side';
+const MOVE_NAME: Record<Learn, string> = { up: 'Springen', down: 'Ducken', side: 'Ausweichen' };
+/** How far before an obstacle (metres) the move already counts: about where it comes into view. */
+const SEE = 18;
+/** The walker slows to this share of WALK while a new move is explained, so there is time to read. */
+const TEACH_PACE = 0.55;
 
 /** Children beside the path, cheering when the walker comes by (one model each, taken in turn). */
 const SUPPORTERS = ['supporterBoy1', 'supporterGirl1', 'supporterBoy2'] as const;
@@ -262,17 +269,21 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   /** Walk along the path to `to` (metres from the start). */
   /** Raised once the child has done the next move early: the walker hurries to the obstacle. */
   let hurry = 1;
-  const walkTo = (to: number, pace = WALK) =>
+  /** `halt`: stand still there; otherwise the walker keeps its speed into the next stretch. */
+  const walkTo = (to: number, pace = WALK, halt = true) =>
     new Promise<void>((resolve) => {
       runner.pose = 'run';
       const off = clock.onUpdate((dt) => {
-        speed = Math.min(pace * hurry, speed + dt * 6 * hurry);
+        const want = pace * hurry;
+        speed = speed < want ? Math.min(want, speed + dt * 6 * hurry) : Math.max(want, speed - dt * 5);
         s = Math.min(to, s + speed * dt);
         place();
         if (s >= to - 1e-3) {
           off();
-          speed = 0;
-          runner.pose = 'idle';
+          if (halt) {
+            speed = 0;
+            runner.pose = 'idle';
+          }
           resolve();
         }
       });
@@ -287,7 +298,12 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
     react.progress?.(p);
   };
   gestures.onDrag = (dx, dy) => react.drag?.(dx, dy);
-  gestures.onMiss = () => ui.nudge();
+  /** Set while a known move is asked without a hint: a wrong stroke brings the hint at once. */
+  let missHook: (() => void) | null = null;
+  gestures.onMiss = () => {
+    missHook?.();
+    ui.nudge();
+  };
   const ring = tapRing(1.6);
   ring.visible = false;
   world.root.add(ring);
@@ -301,36 +317,56 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   let ringOnTable = false;
   /** On the race path (not in the kitchen), and the moves the child has already done there. */
   let racing = true;
-  const learned = new Set<string>();
-  const ask = async (want: Want, text: string, ringAt?: Object3D, size = 1, onHelp?: () => void): Promise<SwipeDir | Want['kind']> => {
+  const learned = new Set<Learn>();
+  /** The race loop's word that the walker has reached the obstacle now asked for. */
+  let arrived: Promise<void> | null = null;
+  /**
+   * Asks for one gesture. On the race a move is taught the first time it comes (`teach`: a
+   * longer line under a «Neu» badge, at once); after that the obstacle and its ring say what to
+   * do, and the hint follows only when the walker stands waiting at it, or straight after a
+   * wrong stroke. A quick child is never held up, a slow one never left without help.
+   */
+  const ask = async (
+    want: Want,
+    text: string,
+    ringAt?: Object3D,
+    size = 1,
+    onHelp?: () => void,
+    teachText?: string,
+  ): Promise<SwipeDir | Want['kind']> => {
     const kind: HintKind = want.kind === 'swipe' ? want.dir : want.kind;
-    // on the race, a move the child has done once (jump, duck, change sides) is not explained
-    // again: the obstacle itself says what to do. Only a child who waits a while gets the hint.
-    const move = racing && want.kind === 'swipe' ? (want.across || want.dir === 'left' || want.dir === 'right' || want.dir === 'side' ? 'side' : want.dir) : null;
-    const quiet = move !== null && learned.has(move);
+    const move: Learn | null =
+      racing && want.kind === 'swipe' ? (want.across || want.dir === 'left' || want.dir === 'right' || want.dir === 'side' ? 'side' : want.dir) : null;
+    const teach = move !== null && !learned.has(move);
     let settled = false;
-    const showHint = () => {
-      if (settled) return;
-      ui.hint(kind, text);
-      if (ringAt) {
-        ringAt.getWorldPosition(tmp);
-        ring.parent!.worldToLocal(tmp);
-        ring.position.set(tmp.x, ringOnTable ? tmp.y + 0.12 : 0.15, tmp.z);
-        ringSize = size;
-        ring.visible = true;
-      }
-    };
-    if (quiet) void clock.wait(QUIET_HINT_MS).then(showHint);
-    else showHint();
+    let shown = false;
     const exp = gestures.expect(want);
-    void clock.wait(HELP_AFTER_MS + (quiet ? QUIET_HINT_MS : 0)).then(() => {
-      if (settled) return;
-      ui.showHelp(() => exp.complete());
-      onHelp?.(); // the help line is said again when the child seems stuck
-    });
+    const showHint = () => {
+      if (settled || shown) return;
+      shown = true;
+      ui.hint(kind, teach && teachText ? teachText : text, teach && move ? `Neu: ${MOVE_NAME[move]}` : undefined);
+      void clock.wait(HELP_AFTER_MS).then(() => {
+        if (settled) return;
+        ui.showHelp(() => exp.complete());
+        onHelp?.(); // the help line is said again when the child seems stuck
+      });
+    };
+    // the ring marks the thing at once, with or without words
+    if (ringAt) {
+      ringAt.getWorldPosition(tmp);
+      ring.parent!.worldToLocal(tmp);
+      ring.position.set(tmp.x, ringOnTable ? tmp.y + 0.12 : 0.15, tmp.z);
+      ringSize = size;
+      ring.visible = true;
+    }
+    if (move !== null && !teach) {
+      missHook = showHint;
+      void (arrived ?? Promise.resolve()).then(() => clock.wait(ARRIVE_HINT_MS)).then(showHint);
+    } else showHint();
     if (opts.autoplay) void clock.wait(700).then(() => !settled && exp.complete());
     const result = await exp.done;
     settled = true;
+    missHook = null;
     if (move) learned.add(move);
     ring.visible = false;
     ui.hideHelp();
@@ -421,7 +457,8 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
     log.add(trunk);
     return log;
   };
-  const logS = at(world.stops.log, makeLog());
+  const log1 = makeLog();
+  const logS = at(world.stops.log, log1);
 
   // a low garland: swipe down to duck (second stop: teaches the duck) (`half`: how far out the poles stand)
   const makeGarland = (half = 1.6) => {
@@ -440,12 +477,15 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
     }
     return garland;
   };
-  const garlandS = at(world.stops.garland, makeGarland());
+  const garland1 = makeGarland();
+  const garlandS = at(world.stops.garland, garland1);
 
   // once taught, the moves come back further on without a word: the child knows what to do now
   // (between the cheering children, and narrow enough to stand inside the fence)
-  const garland2S = at(PRACTICE.garland, makeGarland(1.45));
-  const log2S = at(PRACTICE.log, makeLog());
+  const garland2 = makeGarland(1.45);
+  const garland2S = at(PRACTICE.garland, garland2);
+  const log2 = makeLog();
+  const log2S = at(PRACTICE.log, log2);
 
   // 4 · a garden gate, half closed: change to the open side
   const gate = new Group();
@@ -487,7 +527,8 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   cart.position.add(new Vector3(-LANE, 0, 0).applyAxisAngle(new Vector3(0, 1, 0), cart.rotation.y));
 
   // the last obstacle before the finish: one more low garland to duck under
-  const garland3S = at(world.stops.lastGarland, makeGarland(1.45));
+  const garland3 = makeGarland(1.45);
+  const garland3S = at(world.stops.lastGarland, garland3);
 
   /** A side step must go across the path on screen (with the camera of that moment): +1 / −1
    *  along `obj`'s own x, or 0 for a stroke mostly along the path. `free`: only that side counts. */
@@ -519,6 +560,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   const DIR_WORD: Record<SwipeDir, string> = { left: 'nach links', right: 'nach rechts', up: 'nach oben', down: 'nach unten' };
   /** Run past `obj` on its free side (+x): only a stroke towards that side counts. */
   const freeSide = (obj: Object3D, what: string): Omit<Move, 'at'> => ({
+    move: 'side',
     ask: async () => {
       const dir = screenDir(obj, 1);
       await ask({ kind: 'swipe', dir, across: across(obj, 1) }, `${what}: wisch ${DIR_WORD[dir]}!`, obj);
@@ -530,8 +572,10 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
     },
   });
 
-  const jump: Omit<Move, 'at'> = {
-    ask: async () => void (await ask({ kind: 'swipe', dir: 'up' }, 'Wisch nach oben zum Springen!')),
+  const jump = (log: Object3D): Omit<Move, 'at'> => ({
+    move: 'up',
+    ask: async () =>
+      void (await ask({ kind: 'swipe', dir: 'up' }, 'Wisch nach oben zum Springen!', log, 1, undefined, 'Ein Baumstamm! Wisch nach oben, dann springst du drüber.')),
     act: async (stop) => {
       sfx.whoosh();
       runner.pose = 'jump';
@@ -544,9 +588,11 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
       place();
       praise('Hopp!');
     },
-  };
-  const duck: Omit<Move, 'at'> = {
-    ask: async () => void (await ask({ kind: 'swipe', dir: 'down' }, 'Wisch nach unten zum Ducken!')),
+  });
+  const duck = (garland: Object3D): Omit<Move, 'at'> => ({
+    move: 'down',
+    ask: async () =>
+      void (await ask({ kind: 'swipe', dir: 'down' }, 'Wisch nach unten zum Ducken!', garland, 1, undefined, 'Eine Girlande! Wisch nach unten, dann duckst du dich drunter durch.')),
     act: async (stop) => {
       sfx.whoosh();
       runner.pose = 'slide';
@@ -557,16 +603,24 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
       runner.pose = 'idle';
       praise();
     },
-  };
+  });
 
   // ---- the stations, in order
   let crateSide = 1;
   const steps: Array<Move | { at: number; run: Step }> = [
     {
       at: crateS,
+      move: 'side',
       // either side of the crate: the walker goes the way the finger went
       ask: async () => {
-        await ask({ kind: 'swipe', dir: 'side', across: across(crate) }, 'Wisch zur Seite: lauf um die Kiste!', crate);
+        await ask(
+          { kind: 'swipe', dir: 'side', across: across(crate) },
+          'Wisch zur Seite: lauf um die Kiste!',
+          crate,
+          1,
+          undefined,
+          'Eine Kiste! Wisch zur Seite, dann läufst du drum herum.',
+        );
         crateSide = gestures.lastSide ?? 1;
       },
       act: async (stop) => {
@@ -575,11 +629,11 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
         praise();
       },
     },
-    { at: logS, ...jump },
-    { at: log2S, ...jump },
-    { at: garlandS, ...duck },
-    { at: garland2S, ...duck },
-    { at: garland3S, ...duck },
+    { at: logS, ...jump(log1) },
+    { at: log2S, ...jump(log2) },
+    { at: garlandS, ...duck(garland1) },
+    { at: garland2S, ...duck(garland2) },
+    { at: garland3S, ...duck(garland3) },
     { at: gateS, ...freeSide(gate, 'Das Tor ist halb zu') },
     {
       at: treeS + STOP_GAP,
@@ -641,15 +695,21 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
       await step.run(stop);
       continue;
     }
-    // the hint comes while the walker is still on the way; a quick child does the move at once
-    // and the walker hurries on to the obstacle instead of stopping and waiting
-    await walkTo(Math.max(s, stop - LEAD));
+    // the move counts from the moment the obstacle comes into view, so a quick child does it at
+    // once and the walker hurries on; a new move is explained right then, the walker slowing so
+    // there is time to read; a known one gets its hint only if the walker has to wait at it
+    await walkTo(Math.max(s, stop - SEE), WALK, false);
+    const teach = !learned.has(step.move);
+    let arrive = () => {};
+    arrived = new Promise<void>((r) => (arrive = r));
     const asked = step.ask().then(() => {
       hurry = 2.2;
     });
-    await Promise.all([asked, walkTo(stop)]);
+    await Promise.all([asked, walkTo(stop, teach ? WALK * TEACH_PACE : WALK).then(arrive)]);
+    arrived = null;
     hurry = 1;
     await step.act(stop);
+    if (teach) ui.praise(`${MOVE_NAME[step.move]}: gelernt!`);
   }
   await walkTo(world.length);
 

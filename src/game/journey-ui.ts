@@ -18,6 +18,7 @@ export class JourneyUI {
   private readonly gesture = el('div', 'journey-gesture');
   private readonly hand = el('span', 'journey-hand', '👆');
   private readonly text = el('p', 'journey-text');
+  private readonly badge = el('span', 'journey-badge');
   private readonly help = el('button', 'journey-help', 'Weiter') as HTMLButtonElement;
   private readonly toast = el('div', 'journey-toast');
   private onHelp: (() => void) | null = null;
@@ -27,7 +28,9 @@ export class JourneyUI {
     this.hand.setAttribute('aria-hidden', 'true');
     this.text.setAttribute('aria-live', 'polite');
     this.gesture.append(this.hand);
-    this.card.append(this.gesture, this.text);
+    const words = el('div', 'journey-words');
+    words.append(this.badge, this.text);
+    this.card.append(this.gesture, words);
     this.help.type = 'button';
     this.help.hidden = true;
     this.help.addEventListener('click', () => this.onHelp?.());
@@ -35,9 +38,13 @@ export class JourneyUI {
     parent.appendChild(this.root);
   }
 
-  hint(kind: HintKind, text: string): void {
+  /** `teach`: the first time a move is shown, a «Neu» badge names it and the card stands out. */
+  hint(kind: HintKind, text: string, teach?: string): void {
     this.gesture.dataset.kind = kind;
     this.text.textContent = text;
+    this.badge.textContent = teach ?? '';
+    this.badge.hidden = !teach;
+    this.card.classList.toggle('is-teach', !!teach);
     this.progress(0);
     this.card.classList.add('is-visible');
   }

@@ -31,6 +31,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { Models } from '../scenes/shared/models';
 import { PALETTE } from '../scenes/shared/palette';
 import { card, cherry, cherryTree, clockTower, fountain, house, mat, mesh, patch, ribbon, rng, starling, startArch } from '../scenes/shared/placeholders';
+import { buildTerrain } from './journey-terrain';
 import { gameLadder } from './runner';
 
 /*
@@ -323,28 +324,6 @@ function mill(): Group {
   return g;
 }
 
-function mountains(x0: number, x1: number, snowy: boolean, seed: number): Group {
-  const g = new Group();
-  g.name = snowy ? 'alps' : 'zugerberg';
-  const r = rng(seed);
-  const n = Math.round((x1 - x0) / 4.5);
-  for (let i = 0; i < n; i++) {
-    const h = snowy ? 4 + r() * 3.5 : 3.5 + r() * 1.5;
-    const x = x0 + (i + 0.5) * ((x1 - x0) / n);
-    const m = mesh(new ConeGeometry(snowy ? 3.4 : 4.4, h, 5), snowy ? PALETTE.alpsShadow : PALETTE.ridge);
-    m.position.set(x, h / 2, r() * 1.5);
-    m.rotation.y = r() * 3;
-    g.add(m);
-    if (snowy) {
-      const cap = mesh(new ConeGeometry(1.2, h * 0.32, 5), PALETTE.alps);
-      cap.position.set(x, h * 0.84, m.position.z);
-      cap.rotation.y = m.rotation.y;
-      g.add(cap);
-    }
-  }
-  return g;
-}
-
 export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = true): JourneyWorld {
   const root = new Group();
   root.name = 'journey';
@@ -393,25 +372,20 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
   ];
   occupied.push(...storyKept);
 
-  // ---- the board: a meadow plate with a darker rim, larger than the paper
+  // ---- the board: a flat meadow plate; the land around it climbs into the mountains
   const plate = mesh(new BoxGeometry(MAP_HALF_W * 2, 0.8, MAP_HALF_D * 2), PALETTE.meadow);
   plate.position.y = -0.4;
-  const rim = mesh(new BoxGeometry(MAP_HALF_W * 2 + 0.6, 0.7, MAP_HALF_D * 2 + 0.6), PALETTE.leafDark);
-  rim.position.y = -0.5;
-  root.add(plate, rim);
+  root.add(plate);
 
-  // ---- Lake Zug on the west side, the Alps beyond it, the Zugerberg behind the orchards
+  // ---- Lake Zug on the west side, running on to the cliffs of its far shore
   const shore: Array<[number, number]> = [];
   for (let z = MAP_HALF_D; z >= -MAP_HALF_D; z -= 1) shore.push([shoreX(z), -z]);
   const lake = card([[-MAP_HALF_W, -MAP_HALF_D], ...shore, [-MAP_HALF_W, MAP_HALF_D]], 0.05, PALETTE.lake);
   lake.rotation.x = -Math.PI / 2;
   lake.position.y = 0.02;
   root.add(lake);
-  const alps = models.get('alps', () => mountains(-MAP_HALF_W, 0, true, 3));
-  alps.position.set(0, 0, -MAP_HALF_D - 2.6);
-  const ridge = models.get('zugerberg', () => mountains(0, MAP_HALF_W, false, 5));
-  ridge.position.set(0, 0, -MAP_HALF_D - 2.2);
-  root.add(alps, ridge);
+  // the Alps behind the board, the Zugerberg to the east, low meadows in front
+  root.add(buildTerrain(MAP_HALF_W, MAP_HALF_D, shoreX).group);
   const boats: Object3D[] = [];
   const BOATS: Array<[number, number, number]> = [
     [-27, -12, 1.4], [-22.5, 0, 1.1], [-18, 12, 1.6], [-31, 6, -0.6], [-25, -20, 2.2], [-30, 18, 0.4],

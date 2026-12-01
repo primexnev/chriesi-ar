@@ -43,6 +43,8 @@ const TAP_MAX_PX = 22;
 const SWIPE_MIN_PX = 40;
 const HOLD_MS = 900;
 const RUB_MIN_PX = 18;
+/** A stroke made just before the game asks for it still counts (a quick child is not too early). */
+const EARLY_MS = 1000;
 const KEY_DIR: Record<string, SwipeDir> = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
 
 interface Track {
@@ -73,6 +75,8 @@ export class GestureInput {
    *  gesture, and the stroke the first finger began is dropped. */
   private readonly fingers = new Set<number>();
   private readonly tmp = new Vector3();
+  /** The last stroke made while nothing was wanted, for EARLY_MS. */
+  private early: { dx: number; dy: number; t: number } | null = null;
   /** The side the last `across` swipe went (+1 / −1); null when help or the pilot finished it. */
   lastSide: number | null = null;
 
@@ -95,11 +99,20 @@ export class GestureInput {
   }
 
   expect(want: Want): Expectation {
-    this.cancel();
+    this.want = null;
+    this.finish = null;
+    // a stroke already under way may still become the swipe asked for now
+    if (want.kind !== 'swipe') this.cancelTrack();
     this.want = want;
     this.lastSide = null;
     const done = new Promise<SwipeDir | Want['kind']>((resolve) => (this.finish = resolve));
     this.onProgress(0);
+    const early = this.early;
+    this.early = null;
+    if (early && want.kind === 'swipe' && performance.now() - early.t < EARLY_MS) {
+      // the stroke came a moment before the question: take it if it is the right one, else forget it
+      queueMicrotask(() => this.want === want && this.swipe(want, early.dx, early.dy, true));
+    }
     return {
       done,
       complete: () => this.succeed(want.kind === 'swipe' ? (want.dir === 'side' ? 'right' : want.dir) : want.kind),
@@ -139,7 +152,9 @@ export class GestureInput {
   private down = (e: PointerEvent): void => {
     this.fingers.add(e.pointerId);
     if (this.fingers.size > 1) return this.cancelTrack();
-    if (!this.want || this.track) return;
+    // a stroke is followed even while nothing is wanted: it may end just as the question comes,
+    // or count as a quick child's early answer (EARLY_MS)
+    if (this.track) return;
     this.track = {
       id: e.pointerId,
       x0: e.clientX,
@@ -158,7 +173,7 @@ export class GestureInput {
       holdTimer: 0,
     };
     const w = this.want;
-    if (w.kind === 'hold') {
+    if (w?.kind === 'hold') {
       const t = this.track;
       const step = () => {
         if (this.track !== t || this.want !== w) return;
@@ -235,10 +250,13 @@ export class GestureInput {
     const w = this.want;
     if (!t || e.pointerId !== t.id) return;
     this.cancelTrack();
-    if (!w) return;
     const dx = e.clientX - t.x0;
     const dy = e.clientY - t.y0;
     const dist = Math.hypot(dx, dy);
+    if (!w) {
+      if (dist >= SWIPE_MIN_PX) this.early = { dx, dy, t: performance.now() };
+      return;
+    }
     const ms = performance.now() - t.t0;
     if (w.kind === 'tap') {
       if (dist <= TAP_MAX_PX * 2 && ms <= TAP_MAX_MS * 2) {
@@ -248,10 +266,7 @@ export class GestureInput {
     }
     if (w.kind === 'swipe') {
       if (dist < SWIPE_MIN_PX) return this.onMiss();
-      if (w.across) return this.acrossSwipe(w.across, dx, dy);
-      const dir: SwipeDir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : dy > 0 ? 'down' : 'up';
-      const ok = w.dir === dir || (w.dir === 'side' && (dir === 'left' || dir === 'right'));
-      return ok ? this.succeed(dir) : this.onMiss();
+      return this.swipe(w, dx, dy, false);
     }
     if (w.kind === 'hold') return this.onProgress(0);
     // scoop: the thing stays where the finger left it, the child just goes on
@@ -290,9 +305,19 @@ export class GestureInput {
     }
   };
 
-  private acrossSwipe(across: (dx: number, dy: number) => number, dx: number, dy: number): void {
+  /** A finished stroke against a wanted swipe; `early`: a stroke from before the question, which
+   *  is quietly dropped when it does not fit. */
+  private swipe(w: Extract<Want, { kind: 'swipe' }>, dx: number, dy: number, early: boolean): void {
+    if (w.across) return this.acrossSwipe(w.across, dx, dy, early);
+    const dir: SwipeDir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : dy > 0 ? 'down' : 'up';
+    const ok = w.dir === dir || (w.dir === 'side' && (dir === 'left' || dir === 'right'));
+    if (ok) this.succeed(dir);
+    else if (!early) this.onMiss();
+  }
+
+  private acrossSwipe(across: (dx: number, dy: number) => number, dx: number, dy: number, early = false): void {
     const side = across(dx, dy);
-    if (!side) return this.onMiss();
+    if (!side) return early ? undefined : this.onMiss();
     const dir: SwipeDir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : dy > 0 ? 'down' : 'up';
     this.lastSide = side;
     this.succeed(dir);
