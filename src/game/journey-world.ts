@@ -115,6 +115,9 @@ const marketSquare = (): Array<[number, number]> => [
 ];
 /** The houses round the plaza, against those outside it. */
 const RING_HOUSE = 0.78;
+/** The ring of houses opens towards the market square and the start (+z, the board's front):
+ *  the way into the town, the fountain in sight through it. Its middle and half width (rad). */
+const PLAZA_GATE = { a: Math.PI / 2, half: 0.36 };
 /** The market stalls on the plaza, against those outside it (there is less room round the fountain). */
 const PLAZA_STALL = 0.62;
 const PLAZA_STONE = [0xb2a998, 0xa59d8f, 0xbbb2a3, 0x9c9486, 0xaea492, 0xb7a68f];
@@ -1028,6 +1031,12 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
       const rc = PLAZA.r - 0.15 - size.z / 2; // the house's middle: its back on the rim
       const step = (size.x * 0.85) / rc;
       const am = a + step / 2;
+      // the town's gate: no house in the opening (its walls must stay clear of it, too)
+      const toGate = Math.abs(Math.atan2(Math.sin(am - PLAZA_GATE.a), Math.cos(am - PLAZA_GATE.a)));
+      if (toGate < PLAZA_GATE.half + step / 2) {
+        a += 0.08;
+        continue;
+      }
       const x = PLAZA.x + Math.cos(am) * rc;
       const z = PLAZA.z + Math.sin(am) * rc;
       const rot = Math.atan2(PLAZA.x - x, PLAZA.z - z); // the front (+z) to the fountain
