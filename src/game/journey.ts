@@ -1,4 +1,5 @@
 import {
+  Box3,
   BoxGeometry,
   CircleGeometry,
   Color,
@@ -93,6 +94,8 @@ interface Move {
   act: Step;
 }
 type Learn = 'up' | 'down' | 'side';
+/** The bell rings by itself if nobody has tapped it by then, and the race starts. */
+const BELL_AUTO_MS = 7000;
 const MOVE_NAME: Record<Learn, string> = { up: 'Springen', down: 'Ducken', side: 'Ausweichen' };
 /** How far before the stop (metres) the move's button comes up: the walker is close by then, the
  *  obstacle right ahead (≈ 1 s at WALK, then the walker waits at the stop), never far off. */
@@ -731,9 +734,30 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   void opts.music?.start();
   // The race starts like the real Chriesisturm: with the bell.
   // the Chriesigloggä is the biggest bell of St. Michael's church (the Zytturm without that model)
-  const bellText = world.bell === world.tower ? 'Tippe auf den Zytturm: die Glocke läutet!' : 'Tippe auf die Kirche St. Michael: die Chriesigloggä läutet!';
+  const bellText = world.bell === world.tower ? 'Tippe auf den leuchtenden Turm: die Glocke läutet!' : 'Tippe auf die leuchtende Kirche: die Chriesigloggä läutet!';
   ui.trail(0);
+  // the bell's church glows on the screen so a child sees at once where to tap, and the spot
+  // itself is a big button; nobody taps for a while, the bell rings by itself and the race starts
+  const bellBox = new Box3().setFromObject(world.bell);
+  const bellTop = new Vector3((bellBox.min.x + bellBox.max.x) / 2, bellBox.min.y + (bellBox.max.y - bellBox.min.y) * 0.6, (bellBox.min.z + bellBox.max.z) / 2);
+  const bellScr = new Vector3();
+  const spot = ui.spot('Glocke läuten', () => gestures.finishNow());
+  const offSpot = stage.onFrame(() => {
+    const cam = stage.tracker?.camera;
+    if (!cam) return;
+    const rect = tracker.inputElement.getBoundingClientRect();
+    bellScr.copy(bellTop).project(cam);
+    // kept whole on the screen even when the church stands at the map's edge
+    const x = MathUtils.clamp(((bellScr.x + 1) / 2) * rect.width, 40, rect.width - 40);
+    const y = MathUtils.clamp(((1 - bellScr.y) / 2) * rect.height, 80, rect.height - 170);
+    spot.place(x + rect.left, y + rect.top);
+  });
+  let bellRung = false;
+  void clock.wait(BELL_AUTO_MS).then(() => !bellRung && gestures.finishNow());
   await ask({ kind: 'tap', target: world.bell }, bellText, world.bell);
+  bellRung = true;
+  offSpot();
+  spot.remove();
   sfx.bell();
   praise('Los!');
   trailStage = 1;

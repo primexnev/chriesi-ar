@@ -162,6 +162,34 @@ export class JourneyUI {
     line?.style.setProperty('--fill', Math.min(1, Math.max(0, p)).toFixed(3));
   }
 
+  /**
+   * A big glowing spot over a thing in the scene that the child should tap: it pulses, a hand
+   * bounces above it, and the spot itself is the button (far bigger than the thing on a small
+   * map). `place` moves it to the thing's place on the screen every frame.
+   */
+  spot(label: string, onTap: () => void): { place(x: number, y: number): void; remove(): void } {
+    const b = el('button', 'journey-spot') as HTMLButtonElement;
+    b.type = 'button';
+    b.setAttribute('aria-label', label);
+    b.innerHTML = '<span class="journey-spot-glow"></span><span class="journey-spot-glow is-late"></span><span class="journey-spot-hand" aria-hidden="true">👆</span>';
+    b.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      onTap();
+    });
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (e.detail === 0) onTap();
+    });
+    this.root.append(b);
+    return {
+      place: (x, y) => {
+        b.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+      },
+      remove: () => b.remove(),
+    };
+  }
+
   /** `teach`: the first time a move is shown, a «Neu» badge names it and the card stands out. */
   hint(kind: HintKind, text: string, teach?: string): void {
     this.gesture.dataset.kind = kind;
