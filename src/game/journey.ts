@@ -95,8 +95,11 @@ interface Move {
 type Learn = 'up' | 'down' | 'side';
 const MOVE_NAME: Record<Learn, string> = { up: 'Springen', down: 'Ducken', side: 'Ausweichen' };
 /** How far before the stop (metres) the move's button comes up: the walker is close by then, the
- *  obstacle plainly ahead (≈ 2 s at WALK), never while it is still round a bend or far off. */
-const SEE = 9;
+ *  obstacle right ahead (≈ 1 s at WALK, then the walker waits at the stop), never far off. */
+const SEE = 5;
+/** After a move the walker runs on at least this far (metres) before the next button comes up,
+ *  so two obstacles close together are not asked for in the same breath. */
+const AFTER_MOVE = 2;
 /** The walker slows to this share of WALK while a new move is explained, so there is time to read. */
 const TEACH_PACE = 0.55;
 
@@ -737,7 +740,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
     // the move's button comes up once the walker is close to the obstacle, so a quick child does
     // it at once and the walker hurries on; a new move is explained right then, the walker slowing so
     // there is time to read; a known one gets its hint only if the walker has to wait at it
-    await walkTo(Math.max(s, stop - SEE), WALK, false);
+    await walkTo(Math.min(stop, Math.max(s + AFTER_MOVE, stop - SEE)), WALK, false);
     const teach = !learned.has(step.move);
     let arrive = () => {};
     arrived = new Promise<void>((r) => (arrive = r));
@@ -817,7 +820,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   sfx.plop();
   kitchen.cooked();
   praise('Fein!');
-  // fill: the child holds the ladle — down into the pot, up full, over to the jar — then it pours
+  // fill: the child holds the ladle — down into the pot, up and over to the jar, down to it — then it pours
   const scr = new Vector3();
   const toScreen = (local: Vector3) => {
     const cam = stage.tracker?.camera;
@@ -847,7 +850,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
           const len = Math.hypot(vx, vy) || 1;
           // the finger's move along this leg on screen; short legs still need ~60 px, long ones at most ~200
           ds = (dx * vx + dy * vy) / len / MathUtils.clamp(len, 60, 200);
-        } else ds = (leg === 0 ? dy : leg === 1 ? -dy : dx) / 120;
+        } else ds = (leg === 0 ? dy : leg === 1 ? (dx - dy) / Math.SQRT2 : dy) / 120;
         // never back past where the leg began: once the ladle is full it stays full
         const next = MathUtils.clamp(s + ds, leg, leg + 1);
         if (s < 1 && next >= 1) {
@@ -855,7 +858,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
         }
         s = next >= leg + 1 && leg < 2 ? leg + 1 : next;
         kitchen.ladleAt(i, s);
-        runner.reach = s < 2 ? 'down' : JAR_REACH;
+        runner.reach = s < 1.5 ? 'down' : JAR_REACH;
         ui.progress(s / 3);
         if (s >= 3) gestures.finishNow();
       },
@@ -1107,12 +1110,17 @@ function buildTable() {
       api.stir(1);
       potCherries.forEach((c) => (c.visible = false));
     },
-    /** The ladle's way for jar `i` (table coordinates): above the pot, down into the jam,
-     *  up again, over the jar. The finger drives it along these three legs. */
+    /** The ladle's way for jar `i` (table coordinates): above the pot, down into the jam, up and
+     *  over to above the jar, down to the jar's mouth. The finger drives it along these three legs:
+     *  down, up-right, down. */
     scoopPath(i: number): Vector3[] {
       const jar = jars[i].position;
-      const high = new Vector3(POT.x, TOP + 1.0, POT.z);
-      return [high, new Vector3(POT.x, TOP + 0.6, POT.z), high.clone(), new Vector3(jar.x, TOP + 0.95, jar.z)];
+      return [
+        new Vector3(POT.x, TOP + 1.0, POT.z),
+        new Vector3(POT.x, TOP + 0.6, POT.z),
+        new Vector3(jar.x, TOP + 1.05, jar.z),
+        new Vector3(jar.x, TOP + 0.75, jar.z),
+      ];
     },
     /** `s` 0 … 3 along `scoopPath(i)`: 1 is down in the pot (from there on the ladle is full). */
     ladleAt(i: number, s: number) {
@@ -1123,7 +1131,7 @@ function buildTable() {
       spoonPivot.visible = false; // the stirring spoon is put away, the ladle takes over
       ladle.rotation.z = 0;
       ladle.position.lerpVectors(pts[leg], pts[leg + 1], t);
-      if (leg === 2) ladle.position.y += Math.sin(t * Math.PI) * 0.18; // a little arc to the jar
+      if (leg === 1) ladle.position.y += Math.sin(t * Math.PI) * 0.12; // a little arc over to the jar
       ladleJam.visible = s >= 1;
     },
     /** 0 → 1 for jar `i`: the full ladle over the jar tips, jam pours in, the ladle goes back. */
@@ -1139,8 +1147,8 @@ function buildTable() {
       const f = MathUtils.clamp((k - 0.15) / 0.65, 0, 1);
       if (pouring) {
         const surface = TOP + 0.02 + 0.4 * f;
-        stream.position.set(jar.x + 0.08, TOP + 0.9, jar.z);
-        stream.scale.y = Math.max(0.05, TOP + 0.9 - surface);
+        stream.position.set(jar.x + 0.08, over.y - 0.05, jar.z);
+        stream.scale.y = Math.max(0.05, over.y - 0.05 - surface);
       }
       fills[i].visible = f > 0.02;
       fills[i].scale.y = Math.max(0.01, f);
