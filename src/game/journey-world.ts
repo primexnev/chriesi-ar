@@ -34,7 +34,8 @@ import type { Models } from '../scenes/shared/models';
 import { PALETTE } from '../scenes/shared/palette';
 import { card, cherry, cherryTree, clockTower, fountain, house, mat, mesh, ribbon, rng, starling, startArch } from '../scenes/shared/placeholders';
 import { lakeShip, rowboat, sailboat, swan } from './journey-boats';
-import { buildTerrain } from './journey-terrain';
+import { buildBackdrop } from './journey-backdrop';
+import { lakeWater } from './journey-water';
 import { gameLadder } from './runner';
 
 /*
@@ -108,7 +109,7 @@ const PATH_WIDTH = 2.6;
  */
 const PLAZA = { x: 3.5, z: 7, r: 13.5 };
 const PLAZA_Y = 0.08;
-const PLAZA_STONE = [0xaaa296, 0x9f978b, 0xb3ab9e, 0x968e83, 0xa69c8c];
+const PLAZA_STONE = [0xb2a998, 0xa59d8f, 0xbbb2a3, 0x9c9486, 0xaea492, 0xb7a68f];
 /** Streets over the plaza: smooth bands in a warm stone, a darker edge either side. */
 const STREET = 0xc9bca2;
 const STREET_EDGE = 0x8f8474;
@@ -118,9 +119,9 @@ const FOUNTAIN = { x: 4.25, z: 7, keep: 3.4 };
 const inPlaza = (x: number, z: number, pad = 0) => Math.hypot(x - PLAZA.x, z - PLAZA.z) < PLAZA.r + pad;
 /** Top of the lake's water (the lake card: 0.05 thick at y = 0.02). */
 const WATER_TOP = 0.07;
-/** The lake ship's run: up and down the lake beyond the board's west edge (metres). */
-const SHIP_X = -42;
-const SHIP_RUN = 18;
+/** The lake ship's run: up and down the lake near the board's west edge (metres). */
+const SHIP_X = -31;
+const SHIP_RUN = 15;
 /**
  * The places of the narrated story (Abdullah's Erzählskript) off the race path, so story and race
  * share one map: x, z and the clearing kept around each, in metres.
@@ -194,6 +195,9 @@ export interface JourneyWorld {
   roadside: Array<{ x: number; z: number; ry: number }>;
   /** Spots on the two squares where people stand about (our modelled children, journey.ts). */
   square: Array<{ x: number; z: number; ry: number }>;
+  /** Two places at the edge of the jetty for people fishing, facing the water (+z turned by
+   *  `ry`); `y` is the deck's top and `water` the lake's height, both in metres. */
+  anglers: Array<{ x: number; y: number; z: number; ry: number; water: number }>;
   update(dt: number, t: number): void;
 }
 
@@ -352,30 +356,93 @@ function mill(): Group {
  * laid paving, one mesh with a colour per stone. The streets are smooth bands laid over it;
  * `street(x, z)` > 0 inside one, where the rim opens to let it through.
  */
-function plaza(street: (x: number, z: number) => number): Mesh {
-  const STONE = 0.45;
-  const pos: number[] = [], col: number[] = [];
-  const c = new Color();
+/**
+ * The town's round plaza as real paving: one disc carrying a painted picture of stones laid in
+ * rings round the middle (a fan of cobbles, as on old Swiss squares), each stone rounded, a
+ * little lighter on top and darker at its foot, grey mortar between them. A painted texture
+ * keeps the stones smooth at every distance (mipmaps), where coloured triangles stepped like
+ * pixels. The kerb ring round it stands a little proud and opens where a street crosses it.
+ */
+function plazaTexture(): CanvasTexture {
+  const S = 2048;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = S;
+  const g = canvas.getContext('2d')!;
   const rand = rng(911);
+  const pxm = S / (PLAZA.r * 2); // pixels per metre
+  const cx = S / 2;
+  // mortar first: everything between the stones
+  g.fillStyle = '#857c70';
+  g.fillRect(0, 0, S, S);
+  const STONE = 0.42;
+  const GAP = 0.05;
   const rings = Math.ceil(PLAZA.r / STONE);
+  const tone = (hex: number, k: number) => {
+    const c = new Color(hex).multiplyScalar(k);
+    return `rgb(${Math.min(255, c.r * 255) | 0},${Math.min(255, c.g * 255) | 0},${Math.min(255, c.b * 255) | 0})`;
+  };
   for (let i = 0; i < rings; i++) {
-    const r0 = i * STONE, r1 = Math.min(PLAZA.r, (i + 1) * STONE);
-    const n = Math.max(6, Math.round((2 * Math.PI * (r0 + r1)) / 2 / STONE));
-    const off = (i % 2) * 0.5;
+    const r0 = i * STONE + GAP / 2;
+    const r1 = Math.min(PLAZA.r, (i + 1) * STONE) - GAP / 2;
+    if (r1 <= r0) continue;
+    const n = i === 0 ? 1 : Math.max(6, Math.round((Math.PI * (r0 + r1)) / (STONE * 1.15)));
+    const off = rand();
     for (let k = 0; k < n; k++) {
-      const a0 = ((k + off) / n) * Math.PI * 2, a1 = ((k + 1 + off) / n) * Math.PI * 2;
-      const am = (a0 + a1) / 2, rm = (r0 + r1) / 2;
-      const x = PLAZA.x + Math.cos(am) * rm, z = PLAZA.z + Math.sin(am) * rm;
-      void x, z;
-      c.setHex(PLAZA_STONE[Math.floor(rand() * PLAZA_STONE.length)]);
-      const p = (r: number, a: number) => [PLAZA.x + Math.cos(a) * r, PLAZA_Y, PLAZA.z + Math.sin(a) * r];
-      const A = p(r0, a0), B = p(r0, a1), C = p(r1, a1), D = p(r1, a0);
-      if (i === 0) pos.push(...A, ...D, ...C);
-      else pos.push(...A, ...D, ...C, ...A, ...C, ...B);
-      for (let q = 0; q < (i === 0 ? 3 : 6); q++) col.push(c.r, c.g, c.b);
+      const base = PLAZA_STONE[Math.floor(rand() * PLAZA_STONE.length)];
+      const k0 = 0.92 + rand() * 0.16;
+      if (i === 0) {
+        g.fillStyle = tone(base, k0);
+        g.beginPath();
+        g.arc(cx, cx, r1 * pxm, 0, Math.PI * 2);
+        g.fill();
+        continue;
+      }
+      const gapA = GAP / ((r0 + r1) / 2);
+      const a0 = ((k + off) / n) * Math.PI * 2 + gapA / 2;
+      const a1 = ((k + 1 + off) / n) * Math.PI * 2 - gapA / 2;
+      const stone = () => {
+        g.beginPath();
+        g.arc(cx, cx, r1 * pxm, a0, a1);
+        g.arc(cx, cx, r0 * pxm, a1, a0, true);
+        g.closePath();
+      };
+      // the stone's body, then a soft light on its outer half and a shade along its inner edge
+      g.fillStyle = tone(base, k0);
+      stone();
+      g.fill();
+      g.save();
+      stone();
+      g.clip();
+      g.lineWidth = Math.max(2, (r1 - r0) * pxm * 0.28);
+      g.strokeStyle = tone(base, k0 * 1.1);
+      g.beginPath();
+      g.arc(cx, cx, r1 * pxm, a0, a1);
+      g.stroke();
+      g.strokeStyle = tone(base, k0 * 0.82);
+      g.beginPath();
+      g.arc(cx, cx, r0 * pxm, a0, a1);
+      g.stroke();
+      g.restore();
     }
   }
+  const tex = new CanvasTexture(canvas);
+  tex.colorSpace = SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+function plaza(street: (x: number, z: number) => number): Group {
+  const group = new Group();
+  group.name = 'plaza';
+  // drawn over the tracks that run in under its edge (they lie only a centimetre lower)
+  const offset = { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 };
+  const disc = new Mesh(new CircleGeometry(PLAZA.r, 96), new MeshLambertMaterial({ map: plazaTexture(), ...offset }));
+  disc.rotation.x = -Math.PI / 2;
+  disc.position.set(PLAZA.x, PLAZA_Y, PLAZA.z);
+  group.add(disc);
   // the rim: one ring of kerb stones standing a little proud, closing the plaza off from the grass
+  const pos: number[] = [], col: number[] = [];
+  const c = new Color();
   const RIM = 0.35, rimN = Math.round((2 * Math.PI * PLAZA.r) / 0.6);
   for (let k = 0; k < rimN; k++) {
     const a0 = (k / rimN) * Math.PI * 2, a1 = ((k + 1) / rimN) * Math.PI * 2;
@@ -393,13 +460,8 @@ function plaza(street: (x: number, z: number) => number): Mesh {
   geo.setAttribute('position', new Float32BufferAttribute(pos, 3));
   geo.setAttribute('color', new Float32BufferAttribute(col, 3));
   geo.computeVertexNormals();
-  // drawn over the tracks that run in under its edge (they lie only a centimetre lower)
-  const m = new Mesh(
-    geo,
-    new MeshLambertMaterial({ vertexColors: true, flatShading: true, side: DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }),
-  );
-  m.name = 'plaza';
-  return m;
+  group.add(new Mesh(geo, new MeshLambertMaterial({ vertexColors: true, flatShading: true, side: DoubleSide, ...offset })));
+  return group;
 }
 
 export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = true): JourneyWorld {
@@ -450,24 +512,26 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
   ];
   occupied.push(...storyKept);
 
-  // ---- the board: a flat meadow plate; the land around it climbs into the mountains
+  // ---- the board: a flat meadow plate; the mountains round it are one painted picture
   const plate = mesh(new BoxGeometry(MAP_HALF_W * 2, 0.8, MAP_HALF_D * 2), PALETTE.meadow);
   plate.position.y = -0.4;
   root.add(plate);
 
-  // ---- Lake Zug on the west side, running on to the cliffs of its far shore
+  // ---- Lake Zug on the west side: a darker lake bed, the moving water over it
   const shore: Array<[number, number]> = [];
   for (let z = MAP_HALF_D; z >= -MAP_HALF_D; z -= 1) shore.push([shoreX(z), -z]);
-  const lake = card([[-MAP_HALF_W, -MAP_HALF_D], ...shore, [-MAP_HALF_W, MAP_HALF_D]], 0.05, PALETTE.lake);
+  const lake = card([[-MAP_HALF_W, -MAP_HALF_D], ...shore, [-MAP_HALF_W, MAP_HALF_D]], 0.02, 0x3f78b0);
   lake.rotation.x = -Math.PI / 2;
   lake.position.y = 0.02;
   root.add(lake);
-  // the Alps behind the board, the Zugerberg to the east, low meadows in front
-  root.add(buildTerrain(MAP_HALF_W, MAP_HALF_D, shoreX).group);
+  const water = lakeWater(MAP_HALF_W, MAP_HALF_D, shoreX);
+  root.add(water.mesh);
+  // the far shore, the Alps behind the board and the Zugerberg to the east, painted on one band
+  root.add(buildBackdrop(MAP_HALF_W, MAP_HALF_D));
   // sailboats and a rowing boat on the lake, the lake ship cruising further out
   const boats: Object3D[] = [];
   const BOATS: Array<[number, number, number]> = [
-    [-27, -12, 1.4], [-22.5, 0, 1.1], [-18, 12, 1.6], [-31, 6, -0.6], [-25, -20, 2.2], [-30, 18, 0.4],
+    [-25, -12, 1.4], [-21.5, 0, 1.1], [-18, 12, 1.6], [-25.5, 7, -0.6], [-23, -19, 2.2], [-24, 17.5, 0.4],
   ];
   for (let i = 0; i < BOATS.length; i++) {
     const boat = i === 2 ? rowboat() : sailboat(i);
@@ -1143,6 +1207,12 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
   deck.position.set(jx - 3.2, 0.22, jz);
   root.add(deck);
   for (let k = 0; k < 4; k++) for (const e of [-0.6, 0.6]) posts.push(item(jx - 0.4 - k * 2.1, 0.1, jz + e, 0, 0.16, 0.5, 0.16, 0x6b4a2b));
+  // two people fishing off the jetty's far end, one on each side, their rods out over the lake
+  const DECK_TOP = 0.3;
+  const anglers: JourneyWorld['anglers'] = [
+    { x: jx - 5.4, y: DECK_TOP, z: jz - 0.4, ry: Math.PI, water: WATER_TOP },
+    { x: jx - 3.6, y: DECK_TOP, z: jz + 0.4, ry: 0, water: WATER_TOP },
+  ];
 
   // a little landing stage where the lane from Kolinplatz reaches the shore
   {
@@ -1268,6 +1338,7 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
     ],
     roadside,
     square,
+    anglers,
     update(dt, t) {
       for (const v of villagers) v.arm.rotation.z = -2.3 + Math.sin(t * 5 + v.phase) * 0.45;
       for (const b of boats) {
@@ -1275,10 +1346,11 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
         b.rotation.z = Math.sin(t * 1.1 + b.userData.bob) * 0.04;
         b.rotation.x = Math.sin(t * 0.9 + b.userData.bob * 1.7) * 0.05;
       }
-      // the lake ship goes up and down the lake beyond the board, turning at each end
+      water.update(t);
+      // the lake ship goes up and down the lake, turning at each end
       const a = t * 0.035;
       ship.position.set(SHIP_X + Math.sin(a * 2) * 1.5, WATER_TOP + Math.sin(t * 1.2) * 0.03, Math.sin(a) * SHIP_RUN);
-      ship.rotation.y = Math.atan2(-Math.cos(a) * SHIP_RUN, Math.cos(a * 2) * 3) ;
+      ship.rotation.y = Math.atan2(-Math.cos(a) * SHIP_RUN, Math.cos(a * 2) * 3);
       if (wheel) wheel.rotation.x += dt * 0.8;
       for (const b of birds) {
         const { r: cr, h, phase, speed } = b.userData.circle as { r: number; h: number; phase: number; speed: number };

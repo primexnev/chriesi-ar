@@ -1,4 +1,5 @@
 import {
+  Box3,
   BoxGeometry,
   CircleGeometry,
   Color,
@@ -31,6 +32,7 @@ import { GestureInput, type SwipeDir, type Want } from './gestures';
 import type { GameOptions } from './index';
 import { buildJourneyWorld, MAP_HALF_W, shadowDisc, tapRing, villager, type JourneyWorld } from './journey-world';
 import { JourneyUI, type HintKind } from './journey-ui';
+import { fishingRod } from './journey-angler';
 import { gameModelUrls } from './models';
 import { Runner, runnerPlaceholder } from './runner';
 
@@ -38,8 +40,10 @@ import { Runner, runnerPlaceholder } from './runner';
  * «Chriesi-Reise» — the game after the story, rebuilt after the teachers' review:
  *  - the whole world is seen from above at once, larger than the printed spread
  *  - the way is a path through the whole map, not a straight street
- *  - no clock, no rivals, no places: the child moves the walker on with one gesture per
- *    obstacle (tap, swipe up / down / sideways, hold, rub, circle), and nothing can be lost
+ *  - no clock, no rivals, no places: the child moves the walker on with one action per
+ *    obstacle, and nothing can be lost. On the way each move (jump, duck, step aside) is a big
+ *    round button with a little figure doing the move in it: no swipe on the scene, where a
+ *    finger also moves the AR view. Tap, hold, rub and circle stay gestures on the scene.
  *  - help is always near: a hand shows the gesture, and after a while a big «Weiter» button
  *    (or Space / Enter) does it instead, so every child gets to the end
  */
@@ -107,7 +111,7 @@ const SQUARE_CROWD = 6;
 const LIVELY_NEAR_START = 14;
 
 /** Our GLB models used on the map (the rest of the library is for the story). */
-const MAP_MODELS = ['clockTower', 'house_0', 'house_1', 'house_2', 'fountain', 'startArch', 'alps', 'zugerberg', 'marketStall', 'church', 'mill', 'zugHouseA', 'zugHouseB', 'zugHouseC', 'zugHouseD', 'zugHouseE', 'zytturm', 'zugChuchi', 'zugMill', 'zugStall', 'zugRaceSign', 'starling', 'zugStMichael', 'zugLiebfrauen', 'zugStVerena'];
+const MAP_MODELS = ['clockTower', 'house_0', 'house_1', 'house_2', 'fountain', 'startArch', 'marketStall', 'church', 'mill', 'zugHouseA', 'zugHouseB', 'zugHouseC', 'zugHouseD', 'zugHouseE', 'zytturm', 'zugChuchi', 'zugMill', 'zugStall', 'zugRaceSign', 'starling', 'zugStMichael', 'zugLiebfrauen', 'zugStVerena', 'folkMan', 'folkWoman'];
 
 /** The map's models, kept for the next game on the same renderer (from the story, «Spiel starten»
  *  again only waits for the start card, not for the download and decoding). */
@@ -164,6 +168,33 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   sun.position.set(-0.4, 1, 0.6);
   holder.add(board, hemi, sun, sun.target);
   stage.content.add(holder);
+  // ---- two people fishing off the jetty, each with a rod out over the lake (posed once)
+  const rods = world.anglers.map((spot, i) => {
+    const key = i ? 'folkWoman' : 'folkMan';
+    const fig = library.has(key) ? new Runner(models.get(key, () => villager(40 + i).root), []) : null;
+    const person = fig ? fig.root : villager(40 + i).root;
+    if (fig) {
+      fig.ladder.removeFromParent();
+      fig.carrying = false;
+      fig.update(0.01, 0);
+    }
+    person.position.set(spot.x, spot.y, spot.z);
+    // the folk figures and the primitive villagers both look down +z, like the spot
+    person.rotation.y = spot.ry;
+    world.root.add(person);
+    const h = new Box3().setFromObject(person).getSize(new Vector3()).y || 1.7;
+    const rod = fishingRod(new Vector3(0.22, h * 0.52, 0.28), spot.water - spot.y, i * 4.3);
+    rod.group.position.set(spot.x, spot.y, spot.z);
+    rod.group.rotation.y = spot.ry;
+    world.root.add(rod.group);
+    return rod;
+  });
+  // the lake, the boats, the birds and the anglers move from the start card on, not only once
+  // the walk has begun
+  const offRods = clock.onUpdate((dt, t) => {
+    world.update(dt, t);
+    rods.forEach((r) => r.update(t));
+  });
   if (import.meta.env.DEV) (window as unknown as { __journey: unknown }).__journey = { world, stage, holder, clock, get runner() { return runnerRef; } };
   tracker.lockView?.(true);
   tracker.overview?.(true, MAP_HALF_W * 2 * SCALE);
@@ -254,7 +285,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   // others are posed once, standing and looking at the path, and are not touched again
   const lively = supporters.filter((kid) => Math.hypot(kid.root.position.x - start.x, kid.root.position.z - start.z) < LIVELY_NEAR_START);
   for (const kid of supporters) if (!lively.includes(kid)) kid.update(0.01, 0);
-  const tick = clock.onUpdate((dt, t) => {
+  const tick = clock.onUpdate((dt) => {
     runner.update(dt, speed);
     // the children at the start cheer while the walker is near them and stand still once it has run on
     lively.forEach((kid) => {
@@ -263,7 +294,6 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
       if (d < CHEER_NEAR * 1.5) kid.update(dt, 0);
     });
     carryBasket();
-    world.update(dt, t);
   });
 
   /** Walk along the path to `to` (metres from the start). */
@@ -334,19 +364,26 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
     onHelp?: () => void,
     teachText?: string,
   ): Promise<SwipeDir | Want['kind']> => {
-    const kind: HintKind = want.kind === 'swipe' ? want.dir : want.kind;
+    const kind: HintKind = want.kind === 'swipe' ? 'tap' : want.kind;
     const move: Learn | null =
       racing && want.kind === 'swipe' ? (want.across || want.dir === 'left' || want.dir === 'right' || want.dir === 'side' ? 'side' : want.dir) : null;
     const teach = move !== null && !learned.has(move);
     let settled = false;
     let shown = false;
-    const exp = gestures.expect(want);
+    // the moves on the way are a button with the move in it, not a swipe on the scene
+    const exp =
+      want.kind === 'swipe'
+        ? (() => {
+            const b = ui.moveButton(move ?? 'side', MOVE_NAME[move ?? 'side']);
+            return { done: b.done.then(() => (want.dir === 'side' ? 'right' : want.dir) as SwipeDir), complete: b.complete, cancel: () => ui.hideMove() };
+          })()
+        : gestures.expect(want);
     const showHint = () => {
       if (settled || shown) return;
       shown = true;
       ui.hint(kind, teach && teachText ? teachText : text, teach && move ? `Neu: ${MOVE_NAME[move]}` : undefined);
       void clock.wait(HELP_AFTER_MS).then(() => {
-        if (settled) return;
+        if (settled || want.kind === 'swipe') return; // a move button needs no «Weiter»
         ui.showHelp(() => exp.complete());
         onHelp?.(); // the help line is said again when the child seems stuck
       });
@@ -359,7 +396,12 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
       ringSize = size;
       ring.visible = true;
     }
-    if (move !== null && !teach) {
+    if (want.kind === 'swipe') {
+      // the button says it all; a new move also gets its line under a «Neu» badge at once, a
+      // known one a short line only if the walker has to wait at the obstacle
+      if (teach) showHint();
+      else void (arrived ?? Promise.resolve()).then(() => clock.wait(ARRIVE_HINT_MS * 3)).then(showHint);
+    } else if (move !== null && !teach) {
       missHook = showHint;
       void (arrived ?? Promise.resolve()).then(() => clock.wait(ARRIVE_HINT_MS)).then(showHint);
     } else showHint();
@@ -530,40 +572,11 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   const garland3 = makeGarland(1.45);
   const garland3S = at(world.stops.lastGarland, garland3);
 
-  /** A side step must go across the path on screen (with the camera of that moment): +1 / −1
-   *  along `obj`'s own x, or 0 for a stroke mostly along the path. `free`: only that side counts. */
-  const across = (obj: Object3D, free?: number) => (dx: number, dy: number) => {
-    const cam = stage.tracker?.camera;
-    if (!cam) return free ?? Math.sign(dx);
-    obj.updateMatrixWorld(true);
-    const a = obj.getWorldPosition(new Vector3()).project(cam);
-    const b = obj.localToWorld(new Vector3(1, 0, 0)).project(cam);
-    const rect = tracker.inputElement.getBoundingClientRect();
-    const ax = (b.x - a.x) * rect.width;
-    const ay = -(b.y - a.y) * rect.height; // screen y runs down
-    const cos = (dx * ax + dy * ay) / ((Math.hypot(ax, ay) || 1) * (Math.hypot(dx, dy) || 1));
-    if (Math.abs(cos) < 0.35) return 0;
-    const side = Math.sign(cos);
-    return free === undefined || side === free ? side : 0;
-  };
-  /** The screen direction that sends the walker to `side` of `obj` (for the hand in the hint). */
-  const screenDir = (obj: Object3D, side: number): SwipeDir => {
-    const cam = stage.tracker?.camera;
-    if (!cam) return side > 0 ? 'right' : 'left';
-    obj.updateMatrixWorld(true);
-    const a = obj.getWorldPosition(new Vector3()).project(cam);
-    const b = obj.localToWorld(new Vector3(side, 0, 0)).project(cam);
-    const ax = b.x - a.x;
-    const ay = a.y - b.y;
-    return Math.abs(ax) >= Math.abs(ay) ? (ax > 0 ? 'right' : 'left') : ay > 0 ? 'down' : 'up';
-  };
-  const DIR_WORD: Record<SwipeDir, string> = { left: 'nach links', right: 'nach rechts', up: 'nach oben', down: 'nach unten' };
   /** Run past `obj` on its free side (+x): only a stroke towards that side counts. */
   const freeSide = (obj: Object3D, what: string): Omit<Move, 'at'> => ({
     move: 'side',
     ask: async () => {
-      const dir = screenDir(obj, 1);
-      await ask({ kind: 'swipe', dir, across: across(obj, 1) }, `${what}: wisch ${DIR_WORD[dir]}!`, obj);
+      await ask({ kind: 'swipe', dir: 'side' }, `${what}: drück auf «Ausweichen»!`, obj);
     },
     act: async (stop) => {
       sfx.whoosh();
@@ -575,7 +588,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   const jump = (log: Object3D): Omit<Move, 'at'> => ({
     move: 'up',
     ask: async () =>
-      void (await ask({ kind: 'swipe', dir: 'up' }, 'Wisch nach oben zum Springen!', log, 1, undefined, 'Ein Baumstamm! Wisch nach oben, dann springst du drüber.')),
+      void (await ask({ kind: 'swipe', dir: 'up' }, 'Drück auf «Springen»!', log, 1, undefined, 'Ein Baumstamm! Drück auf «Springen», dann springst du drüber.')),
     act: async (stop) => {
       sfx.whoosh();
       runner.pose = 'jump';
@@ -592,7 +605,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   const duck = (garland: Object3D): Omit<Move, 'at'> => ({
     move: 'down',
     ask: async () =>
-      void (await ask({ kind: 'swipe', dir: 'down' }, 'Wisch nach unten zum Ducken!', garland, 1, undefined, 'Eine Girlande! Wisch nach unten, dann duckst du dich drunter durch.')),
+      void (await ask({ kind: 'swipe', dir: 'down' }, 'Drück auf «Ducken»!', garland, 1, undefined, 'Eine Girlande! Drück auf «Ducken», dann duckst du dich drunter durch.')),
     act: async (stop) => {
       sfx.whoosh();
       runner.pose = 'slide';
@@ -606,22 +619,21 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   });
 
   // ---- the stations, in order
-  let crateSide = 1;
+  // the walker goes round the crate on its free side
+  const crateSide = 1;
   const steps: Array<Move | { at: number; run: Step }> = [
     {
       at: crateS,
       move: 'side',
-      // either side of the crate: the walker goes the way the finger went
       ask: async () => {
         await ask(
-          { kind: 'swipe', dir: 'side', across: across(crate) },
-          'Wisch zur Seite: lauf um die Kiste!',
+          { kind: 'swipe', dir: 'side' },
+          'Drück auf «Ausweichen»: lauf um die Kiste!',
           crate,
           1,
           undefined,
-          'Eine Kiste! Wisch zur Seite, dann läufst du drum herum.',
+          'Eine Kiste! Drück auf «Ausweichen», dann läufst du drum herum.',
         );
-        crateSide = gestures.lastSide ?? 1;
       },
       act: async (stop) => {
         sfx.whoosh();
@@ -849,6 +861,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   tick();
   offRoom();
   offRing();
+  offRods();
   offFrame();
   gestures.dispose();
   ui.dispose();

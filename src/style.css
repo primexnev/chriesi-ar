@@ -535,6 +535,35 @@ button:focus-visible { outline: 3px solid var(--zug-blue); outline-offset: 5px; 
 @keyframes journey-nudge { 0%, 100% { margin-left: 0; } 25% { margin-left: -8px; } 75% { margin-left: 8px; } }
 .journey-help { position: absolute; right: 16px; bottom: calc(110px + var(--safe-bottom)); min-width: 132px; min-height: 64px; padding: 0 26px; border: 0; border-radius: 32px; background: var(--cherry); color: #fff; font: 700 22px/1 ui-rounded, system-ui, sans-serif; box-shadow: 0 4px 16px #0004; animation: pop-in .3s ease-out; }
 .journey-help::after { content: ' ›'; }
+/* the move on the way: one big round button, a little figure inside doing the move */
+.journey-move { position: absolute; left: 50%; bottom: calc(140px + var(--safe-bottom)); transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; width: 136px; height: 136px; padding: 0; border: 5px solid #fff; border-radius: 50%; background: radial-gradient(circle at 50% 38%, #fffdf6 0 58%, #f4eedc 100%); color: var(--ink); box-shadow: 0 0 0 5px var(--cherry), 0 8px 22px #0005; touch-action: none; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; cursor: pointer; animation: move-in .25s ease-out, move-breathe 1.4s ease-in-out .25s infinite; }
+.journey-move[hidden] { display: none; }
+.journey-move.is-pressed { animation: move-press .18s ease-out forwards; }
+.journey-move:focus-visible { outline: 4px solid var(--zug-blue); outline-offset: 8px; }
+.journey-move-art { display: block; width: 92px; height: 92px; margin-top: 2px; }
+.journey-move-art svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.journey-move-label { font: 800 17px/1 ui-rounded, system-ui, sans-serif; letter-spacing: .01em; color: var(--cherry); }
+.journey-move .ground { stroke: #8a7a62; stroke-width: 2.5; stroke-linecap: round; }
+.journey-move .obst { fill: #9a6a40; }
+.journey-move .obst.box { fill: #c79a5e; stroke: #7a5230; stroke-width: 1.5; }
+.journey-move .slat { stroke: #7a5230; stroke-width: 1.5; fill: none; }
+.journey-move .ring { fill: #c79a5e; }
+.journey-move .rope { stroke: #7a5230; stroke-width: 1.8; fill: none; }
+.journey-move .flag { fill: var(--cherry); }
+.journey-move .head { fill: #f2c29b; }
+.journey-move .body { fill: var(--zug-blue); }
+.journey-move .legs { stroke: var(--ink); stroke-width: 3; stroke-linecap: round; fill: none; }
+.journey-move .fig { transform-box: fill-box; transform-origin: 50% 100%; }
+.journey-move[data-kind='up'] .fig { animation: fig-jump 1.3s ease-in-out infinite; }
+.journey-move[data-kind='down'] .fig { animation: fig-duck 1.3s ease-in-out infinite; }
+.journey-move[data-kind='side'] .fig { animation: fig-side 1.3s ease-in-out infinite; }
+@keyframes fig-jump { 0% { transform: translate(-22px, 0); } 25% { transform: translate(-12px, 0); } 50% { transform: translate(0, -20px); } 75% { transform: translate(12px, 0); } 100% { transform: translate(22px, 0); } }
+@keyframes fig-duck { 0% { transform: translate(-24px, 0); } 30% { transform: translate(-10px, 0); } 42%, 62% { transform: translate(0, 0) scale(1.15, .52); } 75% { transform: translate(10px, 0); } 100% { transform: translate(24px, 0); } }
+@keyframes fig-side { 0% { transform: translate(-24px, -10px) scale(.85); } 30% { transform: translate(-12px, -10px) scale(.85); } 45% { transform: translate(-4px, 8px) scale(1.05); } 60% { transform: translate(6px, 8px) scale(1.05); } 78% { transform: translate(14px, -10px) scale(.85); } 100% { transform: translate(24px, -10px) scale(.85); } }
+@keyframes move-in { from { transform: translateX(-50%) scale(.4); opacity: 0; } to { transform: translateX(-50%) scale(1); opacity: 1; } }
+@keyframes move-breathe { 0%, 100% { transform: translateX(-50%) scale(1); } 50% { transform: translateX(-50%) scale(1.06); } }
+@keyframes move-press { 0% { transform: translateX(-50%) scale(1); } 40% { transform: translateX(-50%) scale(.86); } 100% { transform: translateX(-50%) scale(1.15); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .journey-move { animation: none; } }
 .journey-help:focus-visible, .journey-btn:focus-visible { outline: 4px solid var(--zug-blue); outline-offset: 3px; }
 .journey-toast { position: absolute; top: 24%; left: 50%; transform: translate(-50%, -50%); width: 90vw; text-align: center; font: 700 clamp(26px, 8vw, 44px)/1.1 ui-rounded, system-ui, sans-serif; color: #fff; text-shadow: 0 2px 0 #0004, 0 3px 12px #0006; opacity: 0; transition: opacity .2s; }
 .journey-toast.is-visible { opacity: 1; animation: journey-pop .25s ease-out; }
