@@ -502,6 +502,25 @@ button:focus-visible { outline: 3px solid var(--zug-blue); outline-offset: 5px; 
 /* ---- Chriesi-Reise (journey game): one hint card, one help button, big and calm ---- */
 .journey-ui { position: absolute; inset: 0; pointer-events: none; }
 .journey-ui button { pointer-events: auto; }
+.journey-trail { position: absolute; left: 12px; top: calc(18px + var(--safe-top)); display: flex; align-items: center; max-width: calc(100vw - 150px); margin: 0; padding: 5px 9px; list-style: none; border-radius: 30px; background: #f4eedcf2; box-shadow: 0 2px 10px #38271928; border: 1px solid #ffffff90; }
+.journey-trail[hidden] { display: none; }
+.journey-trail-stop { position: relative; flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: #e4d9c4; color: #a8977d; transition: background .25s, color .25s, transform .25s; }
+.journey-trail-stop svg { width: 20px; height: 20px; fill: currentColor; }
+.journey-trail-stop .stem { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.journey-trail-stop .glass { fill-opacity: .55; }
+.journey-trail-stop .label { fill: #fff; fill-opacity: .7; }
+.journey-trail-stop.is-now { background: #fff; color: var(--cherry); transform: scale(1.18); box-shadow: 0 0 0 3px var(--cherry); animation: trail-now 1.6s ease-in-out infinite; }
+.journey-trail-stop.is-done { background: var(--cherry); color: #fff; }
+.journey-trail-stop.is-done::after { content: '✓'; position: absolute; right: -4px; bottom: -4px; display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; background: #3f9a4f; color: #fff; font: 800 10px/1 ui-rounded, system-ui, sans-serif; box-shadow: 0 0 0 2px #f4eedc; }
+.journey-trail-line { --fill: 0; flex: none; width: clamp(8px, 4vw, 36px); height: 5px; margin: 0 4px; border-radius: 3px; background: linear-gradient(90deg, var(--cherry) calc(var(--fill) * 100%), #d8ccb6 0); }
+@keyframes trail-now { 0%, 100% { box-shadow: 0 0 0 3px var(--cherry); } 50% { box-shadow: 0 0 0 6px #c8263a55; } }
+.journey-jars { display: flex; justify-content: center; gap: 10px; margin: -6px 0 6px; }
+.journey-jar { display: block; width: 52px; height: 52px; color: var(--cherry); animation: jar-pop .45s cubic-bezier(.3, 1.6, .5, 1) both; }
+.journey-jar svg { width: 100%; height: 100%; fill: currentColor; }
+.journey-jar svg rect:first-child { fill: #e9a93a; }
+.journey-jar .glass { fill-opacity: .9; }
+.journey-jar .label { fill: #fff; }
+@keyframes jar-pop { from { transform: scale(0) translateY(10px); opacity: 0; } to { transform: none; opacity: 1; } }
 .journey-hint { position: absolute; left: 50%; bottom: calc(20px + var(--safe-bottom)); transform: translate(-50%, 140%); display: flex; align-items: center; gap: 14px; width: max-content; max-width: calc(100vw - 32px); padding: 10px 20px 10px 10px; border-radius: 36px; background: #fffffff2; color: var(--ink); box-shadow: 0 4px 18px #0003; transition: transform .12s ease-out; }
 .journey-hint.is-visible { transform: translate(-50%, 0); }
 .journey-hint.is-nudge { animation: journey-nudge .45s ease; }
@@ -581,5 +600,6 @@ button:focus-visible { outline: 3px solid var(--zug-blue); outline-offset: 5px; 
 @media (prefers-reduced-motion: reduce) {
   .journey-hand { animation: none !important; }
   .journey-hint, .journey-toast { transition: none; }
+  .journey-trail-stop.is-now, .journey-jar { animation: none; }
 }
 @keyframes journey-pop { from { transform: translate(-50%, -50%) scale(.5); opacity: 0; } to { transform: translate(-50%, -50%) scale(1); opacity: 1; } }

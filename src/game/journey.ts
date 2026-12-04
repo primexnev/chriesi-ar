@@ -252,12 +252,17 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   const shadow = shadowDisc(0.7);
   world.root.add(runner.root, shadow);
   let s = 0;
+  // the trail at the top: 1 = on the way to the cherry tree, 2 = on to the finish
+  let trailStage = 0;
+  const treeStop = world.stops.tree;
   let y = 0;
   let lat = 0;
   let speed = 0;
   const tmp = new Vector3();
   const place = () => {
     const u = MathUtils.clamp(s / world.length, 0, 1);
+    if (trailStage === 1) ui.trailWalk(s / treeStop);
+    else if (trailStage === 2) ui.trailWalk((s - treeStop) / (world.length - treeStop));
     world.path.getPointAt(u, tmp);
     const t = world.path.getTangentAt(u);
     // `lat`: sideways off the middle of the path (a lane change), along the obstacles' own x
@@ -707,6 +712,8 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
           runner.pose = 'idle';
         }
         praise('Die Hutte ist voll! Juhui!');
+        trailStage = 2;
+        ui.trail(2);
         void say('SC3_C02');
         place();
       },
@@ -725,9 +732,12 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   // The race starts like the real Chriesisturm: with the bell.
   // the Chriesigloggä is the biggest bell of St. Michael's church (the Zytturm without that model)
   const bellText = world.bell === world.tower ? 'Tippe auf den Zytturm: die Glocke läutet!' : 'Tippe auf die Kirche St. Michael: die Chriesigloggä läutet!';
+  ui.trail(0);
   await ask({ kind: 'tap', target: world.bell }, bellText, world.bell);
   sfx.bell();
   praise('Los!');
+  trailStage = 1;
+  ui.trail(1);
   void say('SC3_C01'); // «Chriesisturm! Hilf mir pflücken!»
   steps.sort((a, b) => a.at - b.at);
   for (const step of steps) {
@@ -785,6 +795,8 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   room.root.add(ring);
   ringOnTable = true;
   holder.add(room.root);
+  trailStage = 3;
+  ui.trail(3);
   const offRoom = clock.onUpdate((dt, t) => {
     room.update(t, dt);
     kitchen.update(dt, t);
@@ -1226,7 +1238,8 @@ function buildKitchen(kids: Runner[] | null) {
   const root = new Group();
   root.name = 'kitchen';
   root.scale.setScalar(0.001);
-  for (let i = 0; i < 6; i++) {
+  // deep enough at the front that a tall phone never sees past the floor's edge
+  for (let i = 0; i < 10; i++) {
     const plank = mesh(new BoxGeometry(6.2, 0.12, 0.74), i % 2 ? 0xc8935a : 0xb9844d);
     plank.position.set(0, -0.06, -1.85 + i * 0.74);
     root.add(plank);
