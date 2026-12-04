@@ -14,7 +14,6 @@ import {
   Group,
   IcosahedronGeometry,
   InstancedMesh,
-  LineCurve3,
   Matrix4,
   Mesh,
   MeshBasicMaterial,
@@ -25,8 +24,11 @@ import {
   Quaternion,
   RepeatWrapping,
   SRGBColorSpace,
+  Shape,
+  ShapeGeometry,
   SphereGeometry,
   TorusGeometry,
+  Vector2,
   Vector3,
   type Object3D,
 } from 'three';
@@ -82,21 +84,11 @@ const PATH: Array<[number, number]> = [
 const STALL_SPOTS: Array<[number, number, number]> = [
   [-1 * F, 13.4 * F, PALETTE.cherry],
   [1.6 * F, 12.4 * F, PALETTE.zugBlue],
-  [-0.8 * F, 6.8 * F, 0xf2b134],
   [-4.5 * F, 13.6 * F, PALETTE.leaf],
   [-6 * F, 10.6 * F, 0xf2b134],
   [-2.6 * F, 14.6 * F, PALETTE.cherry],
-  [1.2 * F, 9.4 * F, PALETTE.leaf],
   [7.6 * F, 12.8 * F, PALETTE.zugBlue],
   [2 * F, 13.8 * F, 0xe76f51],
-];
-/**
- * The old-town lanes (metres), parallel to the shore like Zug's Unter- and Oberaltstadt: narrow
- * cobbled gaps between long rows of houses that stand wall to wall, back to back between lanes.
- */
-const OLD_TOWN_LANES: Array<[[number, number], [number, number]]> = [
-  [[0.6, -3.5], [0.6, 9.5]],
-  [[7.9, -4], [7.9, 8.5]],
 ];
 /** Outline of the paved old town (x, z in metres): from the promenade to the race lane. */
 const OLD_TOWN_PAVING: Array<[number, number]> = [
@@ -111,6 +103,20 @@ const PATH_WIDTH = 2.6;
  */
 const PLAZA = { x: 3.5, z: 7, r: 8.3 };
 const PLAZA_Y = 0.08;
+/**
+ * The market square behind the start line (Landsgemeindeplatz): from the path's end at the lake
+ * round to the start, down to the board's front edge. x, z in metres; two points close together
+ * at each front corner keep it square when the outline is rounded off.
+ */
+const marketSquare = (): Array<[number, number]> => [
+  // down the lake shore, just under the water's edge
+  ...[12.6, 15, 17.5, 20, 22.6].map((z): [number, number] => [shoreX(z) - 0.2, z]),
+  [shoreX(23.8) + 0.3, 23.8], [12.6, 23.8], [13, 22.9], [12.6, 19.5], [10.8, 17.4],
+];
+/** The houses round the plaza, against those outside it. */
+const RING_HOUSE = 0.78;
+/** The market stalls on the plaza, against those outside it (there is less room round the fountain). */
+const PLAZA_STALL = 0.62;
 const PLAZA_STONE = [0xb2a998, 0xa59d8f, 0xbbb2a3, 0x9c9486, 0xaea492, 0xb7a68f];
 /** The kerb along every street, the same stone as the plaza's rim. */
 const STREET_EDGE = 0x7a7064;
@@ -528,6 +534,31 @@ function pavedRibbon(curve: Curve<Vector3>, width: number, len: number, segments
   return new Mesh(geo, material);
 }
 
+/** A paved area inside `outline` (rounded off), stones in world-sized tiles, a kerb round it. */
+function pavedArea(outline: Array<[number, number]>, lift: number, material: Material): { group: Group; inside: (x: number, z: number) => boolean } {
+  const curve = new CatmullRomCurve3(outline.map(([x, z]) => new Vector3(x, 0, z)), true, 'centripetal');
+  const pts = curve.getSpacedPoints(160);
+  pts.pop(); // closed: the last point is the first
+  const shape = new Shape(pts.map((p) => new Vector2(p.x, -p.z)));
+  const geo = new ShapeGeometry(shape).rotateX(-Math.PI / 2).translate(0, lift, 0);
+  const pos = geo.attributes.position;
+  const uv: number[] = [];
+  for (let i = 0; i < pos.count; i++) uv.push(pos.getX(i) / STREET_TILE, pos.getZ(i) / STREET_TILE);
+  geo.setAttribute('uv', new Float32BufferAttribute(uv, 2));
+  const group = new Group();
+  group.name = 'market-square';
+  group.add(new Mesh(geo, material), ribbon(curve, 0.5, STREET_EDGE, 160, lift - 0.005));
+  const inside = (x: number, z: number) => {
+    let inn = false;
+    for (let i = 0, k = pts.length - 1; i < pts.length; k = i++) {
+      const a = pts[i], b = pts[k];
+      if (a.z > z !== b.z > z && x < ((b.x - a.x) * (z - a.z)) / (b.z - a.z) + a.x) inn = !inn;
+    }
+    return inn;
+  };
+  return { group, inside };
+}
+
 function plaza(street: (x: number, z: number) => number): Group {
   const group = new Group();
   group.name = 'plaza';
@@ -589,7 +620,10 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
     return Math.atan2(-t.z, t.x);
   };
   const occupied: Array<[number, number, number]> = [];
+  /** The town's paving, once what stands on it is placed: nothing grows there after that. */
+  let paved = (_x: number, _z: number) => false;
   const free = (x: number, z: number, rad: number) =>
+    !paved(x, z) &&
     Math.abs(x) < MAP_HALF_W - rad &&
     Math.abs(z) < MAP_HALF_D - rad &&
     distToPath(x, z) > rad + PATH_WIDTH / 2 + 0.3 &&
@@ -666,7 +700,6 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
     const lane = (pts: Array<[number, number]>) => Math.min(...pts.slice(1).map((p, i) => segDist(pts[i][0], pts[i][1], p[0], p[1])));
     return Math.max(
       PATH_WIDTH / 2 - distToPath(x, z),
-      ...OLD_TOWN_LANES.map(([a, b]) => 0.7 - lane([a, b])),
       ...STORY_LANES.map((l) => 0.75 - lane(l.pts)),
     );
   };
@@ -718,6 +751,41 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
   });
   // over the plaza the ways need no bands of their own: the whole circle is one paving, and the
   // ways run in from outside in the same stone
+  // the town's paving under everything: the strip between the plaza and the race path, the path's
+  // own bed (its outer kerb hides the edge) and the market square behind the start line, so no
+  // grass shows between them. It runs under the plaza on the north, where the path leaves town.
+  const townOutline: Array<[number, number]> = [];
+  {
+    /** A point `out` metres off the path at `sAt`, away from the plaza (negative: towards it). */
+    const off = (sAt: number, out: number): [number, number] => {
+      const p = path.getPointAt(Math.min(1, sAt / length));
+      const dx = p.x - PLAZA.x, dz = p.z - PLAZA.z;
+      const l = Math.hypot(dx, dz) || 1;
+      return [p.x + (dx / l) * out, p.z + (dz / l) * out];
+    };
+    const under = (sAt: number) => off(sAt, 0.6); // under the path, a little outside its middle
+    const sE = 16, sW = 84; // where the path leaves the town on the east and comes back on the west
+    // the lane out of town on the east has a row of houses either side: paved out behind them
+    const LANE_END = 23;
+    const ROWS = 7;
+    const angle = (sAt: number) => {
+      const p = path.getPointAt(sAt / length);
+      return Math.atan2(p.z - PLAZA.z, p.x - PLAZA.x);
+    };
+    const a0 = angle(sE), a1 = angle(sW) > a0 ? angle(sW) - Math.PI * 2 : angle(sW);
+    for (let k = 0; k <= 8; k++) {
+      const a = a0 + ((a1 - a0) * k) / 8; // round the north of the plaza, hidden under it
+      townOutline.push([PLAZA.x + Math.cos(a) * (PLAZA.r - 0.7), PLAZA.z + Math.sin(a) * (PLAZA.r - 0.7)]);
+    }
+    for (let sAt = sW; sAt < length; sAt += 1.5) townOutline.push(under(sAt));
+    townOutline.push(under(length));
+    townOutline.push(...marketSquare());
+    for (let sAt = 4; sAt <= LANE_END; sAt += 1.5) townOutline.push(off(sAt, ROWS));
+    townOutline.push(off(LANE_END, ROWS), off(LANE_END + 1.5, 0), off(LANE_END, -ROWS));
+    for (let sAt = LANE_END - 1.5; sAt >= sE; sAt -= 1.5) townOutline.push(off(sAt, -Math.min(ROWS, Math.max(1.5, (sAt - sE) * 1.2))));
+  }
+  const market = pavedArea(townOutline, 0.04, paving);
+  root.add(market.group);
   // cobbles thin out into the dirt over BLEND metres, so the town ends softly
   const BLEND = 6;
   const cobbleDensity = (s: number) => Math.min(1, Math.max(0, (Math.max(townEnd - s, s - promenade) + BLEND) / (2 * BLEND)));
@@ -896,6 +964,20 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
       }
     return false;
   };
+  /** Points round a house plan's walls (corners and edge middles), for the checks below. */
+  const rim = (q: { x: number; z: number; hx: number; hz: number; a: number }) => {
+    const c = Math.cos(q.a), sn = Math.sin(q.a);
+    const pts: Array<[number, number]> = [];
+    for (const [u, v] of [[-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]])
+      pts.push([q.x + u * q.hx * c + v * q.hz * sn, q.z - u * q.hx * sn + v * q.hz * c]);
+    return pts;
+  };
+  /** No wall of the house comes onto the race path or its kerb. */
+  const offPath = (q: { x: number; z: number; hx: number; hz: number; a: number }) =>
+    rim(q).every(([x, z]) => distToPath(x, z) > PATH_WIDTH / 2 + 0.45);
+  /** A house stands either in the plaza's ring (`inRing`) or wholly outside the circle. */
+  const plazaSide = (q: { x: number; z: number; hx: number; hz: number; a: number }, inRing: boolean) =>
+    rim(q).every(([x, z]) => (inRing ? inPlaza(x, z, 0.4) : !inPlaza(x, z, 0.6)));
   const houseRow = (curve: Curve<Vector3>, k: 1 | -1, gap: number, from = 0, to = 1) => {
     const len = curve.getLength();
     const others = occupied.length; // circles of everything placed before the houses
@@ -919,7 +1001,9 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
         occupied.slice(0, others).every(([ox, oz, or]) => Math.hypot(ox - x, oz - z) > or + rad * 0.75) &&
         kept.every(([kx, kz, kr]) => Math.hypot(kx - x, kz - z) > kr + rad * 0.85) &&
         plans.every((q) => !overlaps(plan, q)) &&
-        !onStreet(plan);
+        !onStreet(plan) &&
+        offPath(plan) &&
+        plazaSide(plan, false);
       if (clear) {
         h.position.set(x, 0, z);
         h.rotation.y = a;
@@ -928,6 +1012,41 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
         hv++;
         d += size.x * 0.85;
       } else d += 0.6;
+    }
+  };
+  /**
+   * The old town round the plaza: one ring of houses standing wall to wall just inside the circle,
+   * their backs on its rim and their fronts to the fountain, open where a lane comes in.
+   */
+  const houseRing = () => {
+    const others = occupied.length;
+    for (let a = 0; a < Math.PI * 2 - 0.05; ) {
+      const { h, size: full } = nextHouse();
+      // a little smaller than the houses outside, so a whole ring fits the circle
+      h.scale.multiplyScalar(RING_HOUSE);
+      const size = full.clone().multiplyScalar(RING_HOUSE);
+      const rc = PLAZA.r - 0.15 - size.z / 2; // the house's middle: its back on the rim
+      const step = (size.x * 0.85) / rc;
+      const am = a + step / 2;
+      const x = PLAZA.x + Math.cos(am) * rc;
+      const z = PLAZA.z + Math.sin(am) * rc;
+      const rot = Math.atan2(PLAZA.x - x, PLAZA.z - z); // the front (+z) to the fountain
+      const plan = { x, z, hx: size.x * 0.42, hz: size.z * 0.45, a: rot };
+      const rad = Math.max(size.x, size.z) / 2;
+      const clear =
+        occupied.slice(0, others).every(([ox, oz, or]) => Math.hypot(ox - x, oz - z) > or + rad * 0.75) &&
+        kept.every(([kx, kz, kr]) => Math.hypot(kx - x, kz - z) > kr + rad * 0.85) &&
+        plans.every((q) => !overlaps(plan, q)) &&
+        !onStreet(plan) &&
+        offPath(plan);
+      if (clear) {
+        h.position.set(x, 0, z);
+        h.rotation.y = rot;
+        root.add(h);
+        plans.push(plan);
+        hv++;
+        a += step;
+      } else a += 0.08;
     }
   };
   // the Zytturm stands in the lane's row like a house: same front line, facing the street
@@ -944,7 +1063,8 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
     tower.rotation.y = a;
     plans.push({ x: tower.position.x, z: tower.position.z, hx: size.x / 2, hz: size.z / 2, a });
   }
-  // the lane out of town, both sides
+  houseRing();
+  // the lane out of town, both sides (outside the circle only)
   const lane = new SubPath(path, 0.02, 0.22);
   houseRow(lane, 1, PATH_WIDTH / 2 + 0.35);
   houseRow(lane, -1, PATH_WIDTH / 2 + 0.35);
@@ -952,28 +1072,8 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
   const shoreA = sNear(-5 * F, -0.5 * F) / length;
   const shoreB = sNear(-4.6 * F, 7.6 * F) / length;
   houseRow(new SubPath(path, shoreA, shoreB), -1, PATH_WIDTH / 2 + 0.35);
-  // Kolinplatz: a ring of house fronts around the cobbled square
-  const ringPts: Vector3[] = [];
-  for (let i = 0; i < 48; i++) {
-    const a = (i / 48) * Math.PI * 2;
-    ringPts.push(new Vector3(5 * F + Math.cos(a) * 6.5 * F * 0.9, 0, 9.5 * F + Math.sin(a) * 5 * F * 0.9));
-  }
-  houseRow(new CatmullRomCurve3(ringPts, true), -1, 0.3);
-  // the whole old town is paved by the round plaza, as in Zug: no meadow between the rows
-  // the old-town lanes between the lake and the lane: narrow, paved like the path
-  const LANE_W = 1.4;
-  const lanes = OLD_TOWN_LANES.map(([[x0, z0], [x1, z1]]) => new LineCurve3(new Vector3(x0, 0, z0), new Vector3(x1, 0, z1)));
-  for (const l of lanes) {
-    // the lane is drawn into the plaza; nothing else stands in it
-    for (let u = 0; u <= 1; u += 0.04) {
-      const p = l.getPointAt(u);
-      occupied.push([p.x, p.z, LANE_W / 2]);
-    }
-  }
-  for (const l of lanes) {
-    houseRow(l, 1, LANE_W / 2 + 0.1);
-    houseRow(l, -1, LANE_W / 2 + 0.1);
-  }
+  // Kolinplatz is the round plaza now: its houses stand in the ring above, the old town is that
+  // one paved circle (the old straight lanes through it are gone with their rows)
   // cobbles over the whole paved old town and its lanes, like the path and the squares; none
   // under the houses (they would not show) or on the path (it has its own)
   const inPaving = (x: number, z: number) => {
@@ -1040,10 +1140,38 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
   sign.position.set(finish.position.x - et.x * 3.4, 6.2, finish.position.z - et.z * 3.4);
   sign.rotation.y = finish.rotation.y;
   root.add(sign);
+  const stalls: Object3D[] = [];
+  // the Chriesimärt on the plaza: small stalls in a ring round the fountain, their counters to it,
+  // none in front of a lane that comes in (the houses' fronts stand ~5.5 m out, the fountain ~2 m)
+  {
+    const R = 3.9;
+    const colours = [PALETTE.cherry, PALETTE.zugBlue, 0xf2b134, PALETTE.leaf];
+    const taken: number[] = [];
+    for (let i = 0; i < 72 && taken.length < colours.length; i++) {
+      const a = 0.35 + (i / 72) * Math.PI * 2;
+      if (taken.some((b) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b))) < 1.2)) continue;
+      // keep the lanes' way to the fountain open
+      if ([4, 5.5, 7].some((rr) => streetDepth(PLAZA.x + Math.cos(a) * rr, PLAZA.z + Math.sin(a) * rr) > -1.6)) continue;
+      const x = PLAZA.x + Math.cos(a) * R;
+      const z = PLAZA.z + Math.sin(a) * R;
+      const st = models.get(models.has('zugStall') ? 'zugStall' : 'marketStall', () => stall(colours[taken.length]));
+      st.scale.multiplyScalar(PLAZA_STALL);
+      put(st, x, z, 1.3);
+      st.rotation.y = Math.atan2(PLAZA.x - x, PLAZA.z - z); // the counter to the fountain
+      st.userData.plazaStall = true;
+      stalls.push(st);
+      taken.push(a);
+    }
+  }
   for (const [x, z, c] of STALL_SPOTS) {
     if (!free(x, z, 1.6)) continue;
-    faceThePath(put(models.get(models.has('zugStall') ? 'zugStall' : 'marketStall', () => stall(c)), x, z, 1.8));
+    const st = put(models.get(models.has('zugStall') ? 'zugStall' : 'marketStall', () => stall(c)), x, z, 1.8);
+    faceThePath(st);
+    stalls.push(st);
   }
+
+  // no trees, bushes or sheep on the town's paving: it is all reserved now
+  paved = market.inside;
 
   // ---- the orchards at the foot of the Zugerberg, and trees in the meadows
   const trees: Group[] = [];
@@ -1173,7 +1301,8 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
   const BUSH = [PALETTE.leafDark, 0x4f8a4a, 0x5e9b52];
   // the people cheering beside the path, on alternate sides, facing it (none in the lake)
   const roadside: JourneyWorld['roadside'] = [];
-  for (const u of [0.02, 0.04, 0.07, 0.1, 0.13, 0.17, 0.24, 0.3, 0.42, 0.5, 0.6, 0.7, 0.78, 0.84, 0.89, 0.93, 0.97]) {
+  // (clear of the obstacles: the garlands' poles stand at s ≈ 18.7, 56 and 94)
+  for (const u of [0.02, 0.04, 0.07, 0.1, 0.13, 0.15, 0.24, 0.3, 0.42, 0.5, 0.6, 0.7, 0.78, 0.84, 0.855, 0.93, 0.97]) {
     const p = path.getPointAt(u);
     const t = path.getTangentAt(u);
     const k = roadside.length % 2 ? 1 : -1;
@@ -1223,6 +1352,8 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
       const x = p.x - t.z * lampSide * 2.1;
       const z = p.z + t.x * lampSide * 2.1;
       if (occupied.some(([ox, oz, or]) => Math.hypot(ox - x, oz - z) < or)) continue;
+      // no lamp post where someone stands cheering
+      if (roadside.some((q) => Math.hypot(q.x - x, q.z - z) < 1.3)) continue;
       lampPosts.push(item(x, 1.1, z, 0, 0.09, 2.2, 0.09, 0x3c3f4a));
       lamps.push(item(x, 2.3, z, 0, 0.26, 0.3, 0.26, 0xffe8a3));
     }
@@ -1341,8 +1472,7 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
     const ry = r() * Math.PI * 2;
     occupied.push([x, z, 0.6]);
     if (!roadsideVillagers) {
-      // the modelled children stand here instead (journey.ts)
-      square.push({ x, z, ry });
+      // the modelled children go shopping at the stalls instead (below); the draws stay the same
       vi++;
       continue;
     }
@@ -1352,6 +1482,24 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
     v.root.rotation.y = ry;
     root.add(v.root);
     villagers.push(v);
+  }
+  // the modelled children shop at the market: one in front of each stall, looking at its wares
+  if (!roadsideVillagers) {
+    for (const st of stalls) {
+      const fx = Math.sin(st.rotation.y);
+      const fz = Math.cos(st.rotation.y);
+      const k = st.userData.plazaStall ? PLAZA_STALL : 1;
+      // in front of the counter, or beside it if the front is too near the path
+      for (const [f, sd] of [[1.7 * k + 0.15, 0], [1.2 * k, 1.4 * k + 0.4], [1.2 * k, -1.4 * k - 0.4]]) {
+        const x = st.position.x + fx * f + fz * sd;
+        const z = st.position.z + fz * f - fx * sd;
+        const roomy = occupied.every(([ox, oz, or]) => (ox === st.position.x && oz === st.position.z) || Math.hypot(ox - x, oz - z) > or + 0.45);
+        if (distToPath(x, z) < PATH_WIDTH / 2 + 0.5 || inLake(x, z, 0.3) || !roomy) continue;
+        occupied.push([x, z, 0.45]);
+        square.push({ x, z, ry: Math.atan2(st.position.x - x, st.position.z - z) });
+        break;
+      }
+    }
   }
 
   // ---- one draw call per material for everything that only stands there: the houses and the

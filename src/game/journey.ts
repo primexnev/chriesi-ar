@@ -1296,7 +1296,9 @@ function buildKitchen(kids: Runner[] | null) {
   const spots: Array<[number, number]> = [[-2.3, -0.75], [2.3, 0.35]];
   fans.forEach((f, i) => {
     f.root.position.set(spots[i][0], 0, spots[i][1]);
-    f.root.rotation.y = Math.atan2(-spots[i][0], -spots[i][1]);
+    // face the table in the middle; our children are modelled facing −z (as on the roadside), the
+    // primitive villagers +z
+    f.root.rotation.y = Math.atan2(-spots[i][0], -spots[i][1]) + (kids ? Math.PI : 0);
     if (kids) f.root.scale.setScalar(1.2);
     root.add(f.root);
   });
