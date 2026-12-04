@@ -1,5 +1,4 @@
 import {
-  Box3,
   BoxGeometry,
   CircleGeometry,
   Color,
@@ -70,7 +69,8 @@ const HELP_AFTER_MS = 9000;
 /** A move the child knows: its hint comes only if the walker has stood at the obstacle this long. */
 const ARRIVE_HINT_MS = 600;
 /** Practice obstacles (metres along the path): a second garland and log, between the cheering children. */
-const PRACTICE = { garland: 56, log: 85.6 };
+/** The second log comes 11 m or more before the last garland, so each gets its button in time. */
+const PRACTICE = { garland: 56, log: 80 };
 const CHERRIES = 5;
 /** Spoken lines of the harvest (script paper, «Harvest game»): files in public/assets/audio/narration. */
 const VOICE_LINES = ['SC3_C01', 'SC3_O01', 'R01', 'R02', 'R03', 'R04', 'R05', 'R06', 'SC3_C02'] as const;
@@ -94,8 +94,9 @@ interface Move {
 }
 type Learn = 'up' | 'down' | 'side';
 const MOVE_NAME: Record<Learn, string> = { up: 'Springen', down: 'Ducken', side: 'Ausweichen' };
-/** How far before an obstacle (metres) the move already counts: about where it comes into view. */
-const SEE = 18;
+/** How far before the stop (metres) the move's button comes up: the walker is close by then, the
+ *  obstacle plainly ahead (≈ 2 s at WALK), never while it is still round a bend or far off. */
+const SEE = 9;
 /** The walker slows to this share of WALK while a new move is explained, so there is time to read. */
 const TEACH_PACE = 0.55;
 
@@ -111,7 +112,7 @@ const SQUARE_CROWD = 6;
 const LIVELY_NEAR_START = 14;
 
 /** Our GLB models used on the map (the rest of the library is for the story). */
-const MAP_MODELS = ['clockTower', 'house_0', 'house_1', 'house_2', 'fountain', 'startArch', 'marketStall', 'church', 'mill', 'zugHouseA', 'zugHouseB', 'zugHouseC', 'zugHouseD', 'zugHouseE', 'zytturm', 'zugChuchi', 'zugMill', 'zugStall', 'zugRaceSign', 'starling', 'zugStMichael', 'zugLiebfrauen', 'zugStVerena', 'folkMan', 'folkWoman'];
+const MAP_MODELS = ['clockTower', 'house_0', 'house_1', 'house_2', 'fountain', 'startArch', 'marketStall', 'church', 'mill', 'zugHouseA', 'zugHouseB', 'zugHouseC', 'zugHouseD', 'zugHouseE', 'zytturm', 'zugChuchi', 'zugMill', 'zugStall', 'zugRaceSign', 'starling', 'zugStMichael', 'zugLiebfrauen', 'zugStVerena'];
 
 /** The map's models, kept for the next game on the same renderer (from the story, «Spiel starten»
  *  again only waits for the start card, not for the download and decoding). */
@@ -168,23 +169,49 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   sun.position.set(-0.4, 1, 0.6);
   holder.add(board, hemi, sun, sun.target);
   stage.content.add(holder);
-  // ---- two people fishing off the jetty, each with a rod out over the lake (posed once)
+  // ---- two of our children fishing off the jetty: sitting on its edge, legs over the water,
+  // a rod in the right hand (posed once; the primitive villagers stand in without the models)
   const rods = world.anglers.map((spot, i) => {
-    const key = i ? 'folkWoman' : 'folkMan';
-    const fig = library.has(key) ? new Runner(models.get(key, () => villager(40 + i).root), []) : null;
-    const person = fig ? fig.root : villager(40 + i).root;
-    if (fig) {
-      fig.ladder.removeFromParent();
-      fig.carrying = false;
-      fig.update(0.01, 0);
+    const edge = new Vector3(spot.x, spot.y, spot.z);
+    const facing = new Vector3(Math.sin(spot.ry), 0, Math.cos(spot.ry));
+    let hand: Vector3;
+    if (haveSupporters) {
+      const kid = new Runner(models.get(SUPPORTERS[i % SUPPORTERS.length], () => runnerPlaceholder(PALETTE.leaf, i)), []);
+      kid.ladder.removeFromParent();
+      kid.carrying = false;
+      kid.pose = 'sit';
+      kid.root.scale.setScalar(SUPPORTER);
+      // our children look down −z, the spot's front is +z
+      kid.root.rotation.y = spot.ry + Math.PI;
+      kid.root.position.copy(edge);
+      world.root.add(kid.root);
+      kid.update(1, 0);
+      // move the child so its knees rest on the edge and its seat on the boards
+      const at = (bone: string) => {
+        world.root.updateMatrixWorld(true);
+        const b = kid.model.getObjectByName(bone);
+        return b ? world.root.worldToLocal(b.getWorldPosition(new Vector3())) : null;
+      };
+      const knee = at('Shin_L') ?? edge.clone();
+      const hips = at('Hips') ?? edge.clone();
+      const along = knee.clone().sub(edge).dot(facing);
+      kid.root.position.addScaledVector(facing, -along + 0.04);
+      kid.root.position.y += spot.y + 0.12 * SUPPORTER - hips.y;
+      hand = at('Hand_R') ?? edge.clone().add(new Vector3(0, 0.6, 0));
+    } else {
+      const v = villager(40 + i);
+      v.root.position.copy(edge).addScaledVector(facing, -0.3);
+      v.root.rotation.y = spot.ry;
+      world.root.add(v.root);
+      hand = v.root.position.clone().add(new Vector3(0, 1.1, 0)).addScaledVector(facing, 0.3);
     }
-    person.position.set(spot.x, spot.y, spot.z);
-    // the folk figures and the primitive villagers both look down +z, like the spot
-    person.rotation.y = spot.ry;
-    world.root.add(person);
-    const h = new Box3().setFromObject(person).getSize(new Vector3()).y || 1.7;
-    const rod = fishingRod(new Vector3(0.22, h * 0.52, 0.28), spot.water - spot.y, i * 4.3);
-    rod.group.position.set(spot.x, spot.y, spot.z);
+    // the rod in the angler's own frame: at the edge, +z out over the water
+    const frame = new Object3D();
+    frame.position.copy(edge);
+    frame.rotation.y = spot.ry;
+    frame.updateMatrix();
+    const rod = fishingRod(hand.clone().applyMatrix4(frame.matrix.clone().invert()), spot.water - spot.y, i * 4.3);
+    rod.group.position.copy(edge);
     rod.group.rotation.y = spot.ry;
     world.root.add(rod.group);
     return rod;
@@ -707,8 +734,8 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
       await step.run(stop);
       continue;
     }
-    // the move counts from the moment the obstacle comes into view, so a quick child does it at
-    // once and the walker hurries on; a new move is explained right then, the walker slowing so
+    // the move's button comes up once the walker is close to the obstacle, so a quick child does
+    // it at once and the walker hurries on; a new move is explained right then, the walker slowing so
     // there is time to read; a known one gets its hint only if the walker has to wait at it
     await walkTo(Math.max(s, stop - SEE), WALK, false);
     const teach = !learned.has(step.move);

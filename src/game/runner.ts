@@ -13,7 +13,7 @@ import { PALETTE } from '../scenes/shared/palette';
  * named like `RunnerPose` (run, jump, slide, stumble, idle, climb, pick, cheer) is played with
  * an AnimationMixer instead; without clips the same procedural pose code drives its bones.
  */
-export type RunnerPose = 'idle' | 'run' | 'jump' | 'slide' | 'stumble' | 'climb' | 'pick' | 'cheer';
+export type RunnerPose = 'idle' | 'run' | 'jump' | 'slide' | 'stumble' | 'climb' | 'pick' | 'cheer' | 'sit';
 export type Reach = 'up' | 'down' | 'left' | 'right' | null;
 
 export const LADDER_LENGTH = 4.2;
@@ -361,6 +361,18 @@ export class Runner {
           target.armL = target.armR = 0.9;
           target.lean = -0.45;
         }
+        break;
+      case 'sit':
+        // sitting on an edge with the legs hanging down, the right hand out holding a fishing rod,
+        // the left hand resting near the lap
+        target.legL = target.legR = 1.5;
+        target.kneeL = 1.3;
+        target.kneeR = 1.45;
+        target.armR = 1.0;
+        target.elbowR = 0.5;
+        target.armL = 0.55;
+        target.elbowL = 1.0;
+        target.lean = -0.06;
         break;
       case 'cheer':
         target.armL = Math.PI * 0.9 + Math.sin(this.t * 9) * 0.2;

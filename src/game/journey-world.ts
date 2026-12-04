@@ -23,6 +23,7 @@ import {
   MathUtils,
   PlaneGeometry,
   Quaternion,
+  RepeatWrapping,
   SRGBColorSpace,
   SphereGeometry,
   TorusGeometry,
@@ -103,19 +104,19 @@ const OLD_TOWN_PAVING: Array<[number, number]> = [
 ];
 const PATH_WIDTH = 2.6;
 /**
- * The town's paving: one round plaza over the old town and both squares, laid in rings of
- * stones (no stone on top of another). Paths and lanes run across it in a warmer, lighter stone
- * with a dark kerb, so they still read as streets. x, z, radius in metres.
+ * The town's paving: one round plaza in the middle of the old town, laid in rings of stones,
+ * the fountain in its middle. The race path runs round it as a ring road in the same stones,
+ * never over it: the circle stays inside the path's inner edge, a strip of grass between them.
+ * The story's lanes run into it. x, z, radius in m.
  */
-const PLAZA = { x: 3.5, z: 7, r: 13.5 };
+const PLAZA = { x: 3.5, z: 7, r: 8.3 };
 const PLAZA_Y = 0.08;
 const PLAZA_STONE = [0xb2a998, 0xa59d8f, 0xbbb2a3, 0x9c9486, 0xaea492, 0xb7a68f];
-/** Streets over the plaza: smooth bands in a warm stone, a darker edge either side. */
-const STREET = 0xc9bca2;
-const STREET_EDGE = 0x8f8474;
+/** The kerb along every street, the same stone as the plaza's rim. */
+const STREET_EDGE = 0x7a7064;
 const KERB_STONE = 0x7a7064;
-/** The Kolin fountain in the middle of the plaza, between the two old-town lanes. */
-const FOUNTAIN = { x: 4.25, z: 7, keep: 3.4 };
+/** The Kolin fountain right in the middle of the plaza. */
+const FOUNTAIN = { x: PLAZA.x, z: PLAZA.z, keep: 3.4 };
 const inPlaza = (x: number, z: number, pad = 0) => Math.hypot(x - PLAZA.x, z - PLAZA.z) < PLAZA.r + pad;
 /** Top of the lake's water (the lake card: 0.05 thick at y = 0.02). */
 const WATER_TOP = 0.07;
@@ -195,8 +196,8 @@ export interface JourneyWorld {
   roadside: Array<{ x: number; z: number; ry: number }>;
   /** Spots on the two squares where people stand about (our modelled children, journey.ts). */
   square: Array<{ x: number; z: number; ry: number }>;
-  /** Two places at the edge of the jetty for people fishing, facing the water (+z turned by
-   *  `ry`); `y` is the deck's top and `water` the lake's height, both in metres. */
+  /** Two places on the edge of the jetty for people fishing: the point of the edge they sit on,
+   *  facing the water (+z turned by `ry`); `y` is the deck's top, `water` the lake's height (m). */
   anglers: Array<{ x: number; y: number; z: number; ry: number; water: number }>;
   update(dt: number, t: number): void;
 }
@@ -363,6 +364,13 @@ function mill(): Group {
  * keeps the stones smooth at every distance (mipmaps), where coloured triangles stepped like
  * pixels. The kerb ring round it stands a little proud and opens where a street crosses it.
  */
+/** The paint for one stone: a plaza colour, `k` times lighter or darker. Plaza and streets both
+ *  paint with this, so a stone of one looks exactly like a stone of the other. */
+function stoneTone(hex: number, k: number): string {
+  const c = new Color(hex).multiplyScalar(k);
+  return `rgb(${Math.min(255, c.r * 255) | 0},${Math.min(255, c.g * 255) | 0},${Math.min(255, c.b * 255) | 0})`;
+}
+
 function plazaTexture(): CanvasTexture {
   const S = 2048;
   const canvas = document.createElement('canvas');
@@ -377,10 +385,6 @@ function plazaTexture(): CanvasTexture {
   const STONE = 0.42;
   const GAP = 0.05;
   const rings = Math.ceil(PLAZA.r / STONE);
-  const tone = (hex: number, k: number) => {
-    const c = new Color(hex).multiplyScalar(k);
-    return `rgb(${Math.min(255, c.r * 255) | 0},${Math.min(255, c.g * 255) | 0},${Math.min(255, c.b * 255) | 0})`;
-  };
   for (let i = 0; i < rings; i++) {
     const r0 = i * STONE + GAP / 2;
     const r1 = Math.min(PLAZA.r, (i + 1) * STONE) - GAP / 2;
@@ -391,7 +395,7 @@ function plazaTexture(): CanvasTexture {
       const base = PLAZA_STONE[Math.floor(rand() * PLAZA_STONE.length)];
       const k0 = 0.92 + rand() * 0.16;
       if (i === 0) {
-        g.fillStyle = tone(base, k0);
+        g.fillStyle = stoneTone(base, k0);
         g.beginPath();
         g.arc(cx, cx, r1 * pxm, 0, Math.PI * 2);
         g.fill();
@@ -407,18 +411,18 @@ function plazaTexture(): CanvasTexture {
         g.closePath();
       };
       // the stone's body, then a soft light on its outer half and a shade along its inner edge
-      g.fillStyle = tone(base, k0);
+      g.fillStyle = stoneTone(base, k0);
       stone();
       g.fill();
       g.save();
       stone();
       g.clip();
       g.lineWidth = Math.max(2, (r1 - r0) * pxm * 0.28);
-      g.strokeStyle = tone(base, k0 * 1.1);
+      g.strokeStyle = stoneTone(base, k0 * 1.1);
       g.beginPath();
       g.arc(cx, cx, r1 * pxm, a0, a1);
       g.stroke();
-      g.strokeStyle = tone(base, k0 * 0.82);
+      g.strokeStyle = stoneTone(base, k0 * 0.82);
       g.beginPath();
       g.arc(cx, cx, r0 * pxm, a0, a1);
       g.stroke();
@@ -429,6 +433,99 @@ function plazaTexture(): CanvasTexture {
   tex.colorSpace = SRGBColorSpace;
   tex.anisotropy = 8;
   return tex;
+}
+
+/** One tile of street paving, `STREET_TILE` metres square: rows of cobbles laid across the way,
+ *  each row shifted half a stone (running bond), rounded, lit on top, mortar between. Tiles
+ *  seamlessly both ways. */
+const STREET_TILE = 1.6;
+let streetTex: CanvasTexture | null = null;
+function streetTexture(): CanvasTexture {
+  if (streetTex) return streetTex;
+  const S = 512;
+  const pxm = S / STREET_TILE;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = S;
+  const g = canvas.getContext('2d')!;
+  const rand = rng(523);
+  // the plaza's own stones and mortar, so the ways and the plaza are one paving
+  g.fillStyle = '#857c70';
+  g.fillRect(0, 0, S, S);
+  const STONES = PLAZA_STONE;
+  const ROW = 0.32;
+  const rows = Math.round(STREET_TILE / ROW);
+  const rowPx = S / rows;
+  const gap = 0.045 * pxm;
+  for (let j = 0; j < rows; j++) {
+    // stones across the row, their widths adding up to the tile so it repeats
+    const widths: number[] = [];
+    let left = S;
+    while (left > 0) {
+      const w = Math.min(left, (0.34 + rand() * 0.16) * pxm);
+      widths.push(left - w < 0.2 * pxm ? left : w);
+      left -= widths[widths.length - 1];
+    }
+    let x = (j % 2) * (widths[0] / 2);
+    const y = j * rowPx;
+    for (const w of widths) {
+      const base = STONES[Math.floor(rand() * STONES.length)];
+      const k0 = 0.92 + rand() * 0.16;
+      for (const dx of [0, -S]) {
+        const x0 = x + dx + gap / 2, y0 = y + gap / 2, ww = w - gap, hh = rowPx - gap;
+        const rr = Math.min(ww, hh) * 0.28;
+        const shape = () => {
+          g.beginPath();
+          g.roundRect(x0, y0, ww, hh, rr);
+        };
+        g.fillStyle = stoneTone(base, k0);
+        shape();
+        g.fill();
+        g.save();
+        shape();
+        g.clip();
+        g.fillStyle = stoneTone(base, k0 * 1.1);
+        g.fillRect(x0, y0, ww, hh * 0.32);
+        g.fillStyle = stoneTone(base, k0 * 0.82);
+        g.fillRect(x0, y0 + hh * 0.78, ww, hh * 0.22);
+        g.restore();
+      }
+      x += w;
+    }
+  }
+  streetTex = new CanvasTexture(canvas);
+  streetTex.colorSpace = SRGBColorSpace;
+  streetTex.wrapS = streetTex.wrapT = RepeatWrapping;
+  streetTex.anisotropy = 8;
+  return streetTex;
+}
+
+/** A ribbon along `curve` paved with the street texture: u across the way, v along it, both in
+ *  tiles, so the stones keep their size on wide and narrow ways alike. */
+function pavedRibbon(curve: Curve<Vector3>, width: number, len: number, segments: number, lift: number, material: Material): Mesh {
+  const pos: number[] = [];
+  const uv: number[] = [];
+  const idx: number[] = [];
+  for (let i = 0; i <= segments; i++) {
+    const u = i / segments;
+    const p = curve.getPointAt(u);
+    const t = curve.getTangentAt(u);
+    const l = Math.hypot(t.x, t.z) || 1;
+    const nx = -t.z / l, nz = t.x / l;
+    const hw = width / 2;
+    pos.push(p.x + nx * hw, p.y + lift, p.z + nz * hw, p.x - nx * hw, p.y + lift, p.z - nz * hw);
+    const v = (u * len) / STREET_TILE;
+    uv.push(0, v, width / STREET_TILE, v);
+    if (i < segments) {
+      const a = i * 2;
+      idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+    }
+  }
+  const geo = new BufferGeometry();
+  geo.setAttribute('position', new Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new Float32BufferAttribute(uv, 2));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  return new Mesh(geo, material);
 }
 
 function plaza(street: (x: number, z: number) => number): Group {
@@ -449,11 +546,11 @@ function plaza(street: (x: number, z: number) => number): Group {
     const p = (r: number, a: number, y: number) => [PLAZA.x + Math.cos(a) * r, y, PLAZA.z + Math.sin(a) * r];
     const A = p(PLAZA.r, a0, PLAZA_Y), B = p(PLAZA.r, a1, PLAZA_Y), C = p(PLAZA.r + RIM, a1, PLAZA_Y), D = p(PLAZA.r + RIM, a0, PLAZA_Y);
     const E = p(PLAZA.r + RIM, a1, 0), G = p(PLAZA.r + RIM, a0, 0);
-    pos.push(...A, ...D, ...C, ...A, ...C, ...B, ...D, ...G, ...E, ...D, ...E, ...C);
-    // where the path crosses the rim it runs on in street stone, so plaza and track join
+    // where a street crosses the rim the kerb opens: the street's paving runs on through
     const am = (a0 + a1) / 2, rr = PLAZA.r + RIM / 2;
-    const open = street(PLAZA.x + Math.cos(am) * rr, PLAZA.z + Math.sin(am) * rr) > 0;
-    c.setHex(open ? STREET : k % 2 ? KERB_STONE : 0x9a8f7e);
+    if (street(PLAZA.x + Math.cos(am) * rr, PLAZA.z + Math.sin(am) * rr) > -0.15) continue;
+    pos.push(...A, ...D, ...C, ...A, ...C, ...B, ...D, ...G, ...E, ...D, ...E, ...C);
+    c.setHex(k % 2 ? KERB_STONE : 0x9a8f7e);
     for (let q = 0; q < 12; q++) col.push(c.r, c.g, c.b);
   }
   const geo = new BufferGeometry();
@@ -592,7 +689,7 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
       const u = u0 + ((u1 - u0) * k) / steps;
       const p = curve.getPointAt(u);
       // the track runs on a little under the plaza's edge, so no grass shows where they meet
-      const out = inside ? inPlaza(p.x, p.z, 0.2) : !inPlaza(p.x, p.z, -1.5);
+      const out = inside ? inPlaza(p.x, p.z, 0.7) : !inPlaza(p.x, p.z, -1.5);
       if (out && from === null) from = u;
       if ((!out || k === steps) && from !== null) {
         if (u - from > 1e-3) runs.push([from, u]);
@@ -601,54 +698,26 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
     }
     return runs;
   };
-  for (const [s0, s1, stone] of segments) {
+  // every way is paved: cobbles laid across it, a darker kerb either side
+  const paving = new MeshLambertMaterial({ map: streetTexture() });
+  for (const [s0, s1] of segments) {
     for (const [u0, u1] of outsidePlaza(path, s0 / length, s1 / length, length)) {
       const sub = new SubPath(path, u0, u1);
       const n = Math.max(4, Math.round(((u1 - u0) * length) / 0.5));
-      // outside the plaza the path is one dirt track: the stone is all in the plaza
-      void stone;
-      root.add(ribbon(sub, PATH_WIDTH + 0.5, 0x9c7a4c, n, 0.05), ribbon(sub, PATH_WIDTH, 0xc49a62, n, 0.07));
+      root.add(ribbon(sub, PATH_WIDTH + 0.5, STREET_EDGE, n, 0.05), pavedRibbon(sub, PATH_WIDTH, (u1 - u0) * length, n, 0.07, paving));
     }
   }
   // the story's footpaths: narrower, a little below the race path where they meet it
-  STORY_LANES.forEach(({ stone }, i) => {
+  STORY_LANES.forEach((_lane, i) => {
     const len = laneCurves[i].getLength();
     for (const [u0, u1] of outsidePlaza(laneCurves[i], 0, 1, len)) {
       const sub = new SubPath(laneCurves[i], u0, u1);
       const n = Math.max(4, Math.round(((u1 - u0) * len) / 0.5));
-      root.add(
-        ribbon(sub, 1.9, stone ? 0xa79f90 : 0x9c7a4c, n, 0.045),
-        ribbon(sub, 1.5, stone ? 0xd6cdbb : 0xc49a62, n, 0.065),
-      );
+      root.add(ribbon(sub, 1.9, STREET_EDGE, n, 0.045), pavedRibbon(sub, 1.5, (u1 - u0) * len, n, 0.065, paving));
     }
   });
-  // the streets over the plaza: smooth bands, drawn over its stones (they lie just above them)
-  const streetMats = new Map<number, MeshLambertMaterial>();
-  const streetMat = (color: number, lift: number) => {
-    let m = streetMats.get(color);
-    if (!m) {
-      m = new MeshLambertMaterial({ color, flatShading: true, polygonOffset: true, polygonOffsetFactor: -3 - lift * 100, polygonOffsetUnits: -6 - lift * 200 });
-      streetMats.set(color, m);
-    }
-    return m;
-  };
-  const streetBand = (curve: Curve<Vector3>, width: number, len: number, u0 = 0, u1 = 1) => {
-    for (const [a, b] of outsidePlaza(curve, u0, u1, len, true)) {
-      const sub = new SubPath(curve, a, b);
-      const n = Math.max(4, Math.round(((b - a) * len) / 0.4));
-      const edge = ribbon(sub, width + 0.4, STREET_EDGE, n, PLAZA_Y + 0.008);
-      edge.material = streetMat(STREET_EDGE, 0);
-      const band = ribbon(sub, width, STREET, n, PLAZA_Y + 0.016);
-      band.material = streetMat(STREET, 0.01);
-      root.add(edge, band);
-    }
-  };
-  streetBand(path, PATH_WIDTH, length);
-  for (const [[x0, z0], [x1, z1]] of OLD_TOWN_LANES) {
-    const l = new LineCurve3(new Vector3(x0, 0, z0), new Vector3(x1, 0, z1));
-    streetBand(l, 1.4, l.getLength());
-  }
-  STORY_LANES.forEach(({ stone }, i) => stone && streetBand(laneCurves[i], 1.5, laneCurves[i].getLength()));
+  // over the plaza the ways need no bands of their own: the whole circle is one paving, and the
+  // ways run in from outside in the same stone
   // cobbles thin out into the dirt over BLEND metres, so the town ends softly
   const BLEND = 6;
   const cobbleDensity = (s: number) => Math.min(1, Math.max(0, (Math.max(townEnd - s, s - promenade) + BLEND) / (2 * BLEND)));
@@ -706,9 +775,10 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
         for (let k = 0; k < 5; k++) r();
       }
   }
-  // the plaza is the town's stone now: no loose cobbles on top of it; pebbles only on dirt out of town
+  // every way is paved now: no loose cobbles or pebbles on top (the draws stay, so the rest of
+  // the map is laid out as before)
   void cobbles;
-  root.add(scatter(new IcosahedronGeometry(0.12, 0), pebbles.filter((p) => !inPlaza(p.m.elements[12], p.m.elements[14], 0.5))));
+  void pebbles;
 
   // ---- Kolinplatz: Zytturm, Kolin fountain, chapel, start arch
   // the Zytturm joins the house row along the lane further down (as the real one stands in its row)
@@ -1207,11 +1277,12 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
   deck.position.set(jx - 3.2, 0.22, jz);
   root.add(deck);
   for (let k = 0; k < 4; k++) for (const e of [-0.6, 0.6]) posts.push(item(jx - 0.4 - k * 2.1, 0.1, jz + e, 0, 0.16, 0.5, 0.16, 0x6b4a2b));
-  // two people fishing off the jetty's far end, one on each side, their rods out over the lake
+  // two people fishing off the jetty: one at its far end looking out over the lake, one on the
+  // front edge turned towards the lake; `x, z` is the edge they sit on
   const DECK_TOP = 0.3;
   const anglers: JourneyWorld['anglers'] = [
-    { x: jx - 5.4, y: DECK_TOP, z: jz - 0.4, ry: Math.PI, water: WATER_TOP },
-    { x: jx - 3.6, y: DECK_TOP, z: jz + 0.4, ry: 0, water: WATER_TOP },
+    { x: jx - 6.7, y: DECK_TOP, z: jz - 0.15, ry: -Math.PI / 2, water: WATER_TOP },
+    { x: jx - 3.4, y: DECK_TOP, z: jz + 0.7, ry: -0.2, water: WATER_TOP },
   ];
 
   // a little landing stage where the lane from Kolinplatz reaches the shore
