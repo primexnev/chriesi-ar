@@ -94,6 +94,9 @@ interface Move {
   act: Step;
 }
 type Learn = 'up' | 'down' | 'side';
+/** The camera's downward look (radians) below which the painted mountains rise, and above which they sink. */
+const PEAKS_SHOW = 0.62;
+const PEAKS_HIDE = 0.74;
 /** The bell rings by itself if nobody has tapped it by then, and the race starts. */
 const BELL_AUTO_MS = 7000;
 const MOVE_NAME: Record<Learn, string> = { up: 'Springen', down: 'Ducken', side: 'Ausweichen' };
@@ -175,6 +178,26 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   sun.position.set(-0.4, 1, 0.6);
   holder.add(board, hemi, sun, sun.target);
   stage.content.add(holder);
+  // the painted mountains only stand up when the camera looks across the board (down at the
+  // houses), and sink away again from above, where they would only hide the map's far side
+  const look = new Vector3();
+  const rootTurn = new Quaternion();
+  let peaks = 0;
+  let peaksUp = false;
+  world.backdrop.scale.y = 0.001;
+  world.backdrop.visible = false;
+  const offPeaks = stage.onFrame((dt) => {
+    const cam = stage.tracker?.camera;
+    if (!cam || !board.visible) return;
+    cam.getWorldDirection(look);
+    world.root.getWorldQuaternion(rootTurn);
+    look.applyQuaternion(rootTurn.invert());
+    const down = Math.asin(MathUtils.clamp(-look.y, -1, 1)); // 0 = level, π/2 = straight down
+    if (peaksUp ? down > PEAKS_HIDE : down < PEAKS_SHOW) peaksUp = !peaksUp;
+    peaks = MathUtils.clamp(peaks + (peaksUp ? 1 : -1) * dt * 1.6, 0, 1);
+    world.backdrop.visible = peaks > 0.002;
+    world.backdrop.scale.y = Math.max(0.001, easeOut(peaks));
+  });
   // ---- two of our children fishing off the jetty: sitting on its edge, legs over the water,
   // a rod in the right hand (posed once; the primitive villagers stand in without the models)
   const rods = world.anglers.map((spot, i) => {
@@ -929,6 +952,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   offRing();
   offRods();
   offFrame();
+  offPeaks();
   gestures.dispose();
   ui.dispose();
   holder.removeFromParent();

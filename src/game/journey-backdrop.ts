@@ -34,11 +34,11 @@ const PX_PER_M = 28;
 type Pt = [number, number];
 
 /** The band's ground line: west side (lake) → back → east side (Zugerberg), outside the board. */
-function groundLine(halfW: number, halfD: number): Pt[] {
+function groundLine(halfW: number, halfD: number, east: number, back: number): Pt[] {
   const pts: Pt[] = [];
   const x0 = -halfW - 0.05;
-  const x1 = halfW + 0.05;
-  const zb = -halfD - 0.05;
+  const x1 = halfW + east + 0.05;
+  const zb = -halfD - back - 0.05;
   const step = 1;
   for (let z = SIDE_TO; z > zb + CORNER; z -= step) pts.push([x0, z]);
   for (let a = 0; a <= 8; a++) {
@@ -235,13 +235,14 @@ function paint(W: number, H: number, uWestEnd: number, uEastStart: number, seed:
   return c;
 }
 
-export function buildBackdrop(halfW: number, halfD: number, seed = 11): Mesh {
-  const line = groundLine(halfW, halfD);
+/** `east`, `back`: how far past the board's east and back edges it stands (behind the hills). */
+export function buildBackdrop(halfW: number, halfD: number, east = 0, back = 0, seed = 11): Mesh {
+  const line = groundLine(halfW, halfD, east, back);
   const dist: number[] = [0];
   for (let i = 1; i < line.length; i++) dist.push(dist[i - 1] + Math.hypot(line[i][0] - line[i - 1][0], line[i][1] - line[i - 1][1]));
   const total = dist[dist.length - 1];
-  const westLen = dist[line.findIndex(([, z]) => z <= -halfD - 0.05 + 0.01)] ?? total * 0.25;
-  const eastFrom = dist[line.findIndex(([x], i) => i > 0 && x >= halfW + 0.04)] ?? total * 0.75;
+  const westLen = dist[line.findIndex(([, z]) => z <= -halfD - back - 0.05 + 0.01)] ?? total * 0.25;
+  const eastFrom = dist[line.findIndex(([x], i) => i > 0 && x >= halfW + east + 0.04)] ?? total * 0.75;
   const tall = HEIGHT - FOOT;
   const W = Math.min(4096, Math.round(total * PX_PER_M));
   const H = Math.round(tall * PX_PER_M);

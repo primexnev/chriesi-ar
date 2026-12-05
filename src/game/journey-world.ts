@@ -38,6 +38,7 @@ import { PALETTE } from '../scenes/shared/palette';
 import { card, cherry, cherryTree, clockTower, fountain, house, mat, mesh, ribbon, rng, starling, startArch } from '../scenes/shared/placeholders';
 import { lakeShip, rowboat, sailboat, swan } from './journey-boats';
 import { buildBackdrop } from './journey-backdrop';
+import { buildHills, HILLS_BACK, HILLS_EAST } from './journey-hills';
 import { lakeWater } from './journey-water';
 import { gameLadder } from './runner';
 
@@ -187,6 +188,8 @@ export interface Villager {
 
 export interface JourneyWorld {
   root: Group;
+  /** The painted mountains round the board (they stand up out of the ground, scale.y 0..1). */
+  backdrop: Object3D;
   path: CatmullRomCurve3;
   length: number;
   stops: Stops;
@@ -661,7 +664,11 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
   const water = lakeWater(MAP_HALF_W, MAP_HALF_D, shoreX);
   root.add(water.mesh);
   // the far shore, the Alps behind the board and the Zugerberg to the east, painted on one band
-  root.add(buildBackdrop(MAP_HALF_W, MAP_HALF_D));
+  // low hills round the back and the east side; the painted mountains stand behind them and only
+  // come up when the camera looks across the board (journey.ts raises and lowers them)
+  root.add(buildHills(MAP_HALF_W, MAP_HALF_D));
+  const backdrop = buildBackdrop(MAP_HALF_W, MAP_HALF_D, HILLS_EAST, HILLS_BACK);
+  root.add(backdrop);
   // sailboats and a rowing boat on the lake, the lake ship cruising further out
   const boats: Object3D[] = [];
   const BOATS: Array<[number, number, number]> = [
@@ -1544,6 +1551,7 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
   const wheel = root.getObjectByName('wheel');
   return {
     root,
+    backdrop,
     path,
     length,
     stops,
