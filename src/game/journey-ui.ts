@@ -18,13 +18,8 @@ const MOVE_ART: Record<MoveKind, string> = {
 };
 const FIGURE = `<g class="fig"><circle class="head" cx="0" cy="-20" r="5.5"/><rect class="body" x="-4.5" y="-14.5" width="9" height="11" rx="4"/><path class="legs" d="M-2.5 -4 L-4 0 M2.5 -4 L4 0"/></g>`;
 
-/** The four stops of the trail at the top: the bell, the cherry tree, the finish, the jam. 24 × 24. */
-const TRAIL: Array<[string, string]> = [
-  ['Glocke', `<path d="M12 3.2a1.1 1.1 0 0 1 1.1 1.1v.9A5.9 5.9 0 0 1 17.9 11v3.6l1.9 2.1v1.2H4.2v-1.2l1.9-2.1V11a5.9 5.9 0 0 1 4.8-5.8v-.9A1.1 1.1 0 0 1 12 3.2zM9.7 19.2h4.6a2.3 2.3 0 0 1-4.6 0z"/>`],
-  ['Chriesi', `<path class="stem" d="M8.5 13.5C9.5 9 12.5 5.5 17 4M15.5 13.5c-.6-4 0-7 1.5-9.5"/><path class="leaf" d="M17 4c1.6-1.6 3.8-1.4 4.4-.6-.9 1.3-2.8 1.6-4.4.6z"/><circle cx="8" cy="16.5" r="4"/><circle cx="16" cy="16.5" r="4"/>`],
-  ['Ziel', `<path class="stem" d="M6.5 21V3.5"/><path d="M7 4h11l-2.6 4L18 12H7z"/>`],
-  ['Konfi', `<rect x="6.5" y="3.5" width="11" height="4" rx="1.2"/><rect class="glass" x="5" y="8.5" width="14" height="12.5" rx="3.2"/><rect class="label" x="8" y="12.5" width="8" height="4.5" rx="1"/>`],
-];
+/** A jar of Konfi for the finish card. 24 × 24. */
+const JAR = `<rect x="6.5" y="3.5" width="11" height="4" rx="1.2"/><rect class="glass" x="5" y="8.5" width="14" height="12.5" rx="3.2"/><rect class="label" x="8" y="12.5" width="8" height="4.5" rx="1"/>`;
 const svg = (inner: string) => `<svg viewBox="0 0 24 24" aria-hidden="true">${inner}</svg>`;
 
 const el = (tag: string, cls: string, text = ''): HTMLElement => {
@@ -47,17 +42,32 @@ export class JourneyUI {
   private onMove: (() => void) | null = null;
   private readonly toast = el('div', 'journey-toast');
   private onHelp: (() => void) | null = null;
+  /** Set while the hint card is itself the button («Nur tippen»). */
+  private hintPress: (() => void) | null = null;
   private toastTimer = 0;
-  private readonly trailEl = el('ol', 'journey-trail');
-  private trailStage = -1;
 
   constructor(parent: HTMLElement) {
     this.hand.setAttribute('aria-hidden', 'true');
     this.text.setAttribute('aria-live', 'polite');
+    this.toast.setAttribute('aria-live', 'polite');
     this.gesture.append(this.hand);
     const words = el('div', 'journey-words');
     words.append(this.badge, this.text);
     this.card.append(this.gesture, words);
+    // «Nur tippen»: the card is the button (pointerdown: it answers the moment the finger lands)
+    this.card.addEventListener('pointerdown', (e) => {
+      if (!this.hintPress) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.pressHint();
+    });
+    this.card.addEventListener('keydown', (e) => {
+      if (this.hintPress && (e.key === 'Enter' || e.key === ' ')) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.pressHint();
+      }
+    });
     this.help.type = 'button';
     this.help.hidden = true;
     this.help.addEventListener('click', () => this.onHelp?.());
@@ -78,20 +88,7 @@ export class JourneyUI {
       if (e.detail === 0) this.pressMove(); // keyboard (Enter / Space on the focused button)
     });
     window.addEventListener('keydown', this.moveKey);
-    this.trailEl.setAttribute('aria-label', 'Dein Weg');
-    TRAIL.forEach(([name, art], i) => {
-      if (i > 0) {
-        const line = el('li', 'journey-trail-line');
-        line.setAttribute('aria-hidden', 'true');
-        this.trailEl.append(line);
-      }
-      const stop = el('li', 'journey-trail-stop');
-      stop.innerHTML = svg(art);
-      stop.setAttribute('aria-label', name);
-      this.trailEl.append(stop);
-    });
-    this.trailEl.hidden = true;
-    this.root.append(this.trailEl, this.card, this.move, this.help, this.toast);
+    this.root.append(this.card, this.move, this.help, this.toast);
     parent.appendChild(this.root);
   }
 
@@ -107,13 +104,18 @@ export class JourneyUI {
     this.move.setAttribute('aria-label', label);
     this.move.classList.remove('is-pressed');
     this.move.hidden = false;
+    // the button is the gesture: the card above it then only says it in words, no hand
+    this.root.classList.add('has-move');
     let finish = () => {};
     const done = new Promise<void>((resolve) => (finish = resolve));
     this.onMove = () => {
       this.onMove = null;
       this.move.classList.add('is-pressed');
       window.setTimeout(() => {
-        if (!this.onMove) this.move.hidden = true;
+        if (!this.onMove) {
+          this.move.hidden = true;
+          this.root.classList.remove('has-move');
+        }
       }, 180);
       finish();
     };
@@ -123,6 +125,7 @@ export class JourneyUI {
   hideMove(): void {
     this.onMove = null;
     this.move.hidden = true;
+    this.root.classList.remove('has-move');
   }
 
   private pressMove(): void {
@@ -130,37 +133,12 @@ export class JourneyUI {
   }
 
   private readonly moveKey = (e: KeyboardEvent) => {
-    if (!this.onMove) return;
+    if (!this.onMove || document.querySelector('dialog[open]')) return;
     if ([' ', 'Enter', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
       e.preventDefault();
       this.pressMove();
     }
   };
-
-  /**
-   * The trail at the top: `stage` is the stop the child is heading for or busy at (0 bell,
-   * 1 cherry tree, 2 finish, 3 kitchen; 4 = all done). Stops before it get a tick.
-   */
-  trail(stage: number): void {
-    this.trailEl.hidden = false;
-    if (stage === this.trailStage) return;
-    this.trailStage = stage;
-    this.trailEl.querySelectorAll('.journey-trail-stop').forEach((s, i) => {
-      s.classList.toggle('is-done', i < stage);
-      s.classList.toggle('is-now', i === stage);
-      if (i === stage) s.setAttribute('aria-current', 'step');
-      else s.removeAttribute('aria-current');
-    });
-    this.trailEl.querySelectorAll<HTMLElement>('.journey-trail-line').forEach((l, i) => {
-      if (i + 1 !== stage) l.style.setProperty('--fill', i + 1 < stage ? '1' : '0');
-    });
-  }
-
-  /** How far along the way into the current stop the walker is, 0..1: fills the line before it. */
-  trailWalk(p: number): void {
-    const line = this.trailEl.querySelectorAll<HTMLElement>('.journey-trail-line')[this.trailStage - 1];
-    line?.style.setProperty('--fill', Math.min(1, Math.max(0, p)).toFixed(3));
-  }
 
   /**
    * A big glowing spot over a thing in the scene that the child should tap: it pulses, a hand
@@ -191,7 +169,16 @@ export class JourneyUI {
   }
 
   /** `teach`: the first time a move is shown, a «Neu» badge names it and the card stands out. */
-  hint(kind: HintKind, text: string, teach?: string): void {
+  hint(kind: HintKind, text: string, teach?: string, onPress?: () => void): void {
+    this.hintPress = onPress ?? null;
+    this.card.classList.toggle('is-button', !!onPress);
+    if (onPress) {
+      this.card.setAttribute('role', 'button');
+      this.card.tabIndex = 0;
+    } else {
+      this.card.removeAttribute('role');
+      this.card.removeAttribute('tabindex');
+    }
     this.gesture.dataset.kind = kind;
     this.text.textContent = text;
     this.badge.textContent = teach ?? '';
@@ -199,10 +186,26 @@ export class JourneyUI {
     this.card.classList.toggle('is-teach', !!teach);
     this.progress(0);
     this.card.classList.add('is-visible');
+    // a new move to learn takes the screen: the line said before it gives way
+    if (teach) {
+      clearTimeout(this.toastTimer);
+      this.toast.classList.remove('is-visible');
+    }
+    // the move button stands clear above the card, however tall the card's words make it
+    this.root.style.setProperty('--hint-h', `${this.card.offsetHeight}px`);
+  }
+
+  private pressHint(): void {
+    const f = this.hintPress;
+    this.hintPress = null;
+    this.card.classList.add('is-pressed');
+    window.setTimeout(() => this.card.classList.remove('is-pressed'), 160);
+    f?.();
   }
 
   hideHint(): void {
-    this.card.classList.remove('is-visible');
+    this.hintPress = null;
+    this.card.classList.remove('is-visible', 'is-button');
   }
 
   progress(p: number): void {
@@ -226,11 +229,11 @@ export class JourneyUI {
     this.help.hidden = true;
   }
 
-  praise(text: string): void {
+  praise(text: string, ms = 1100): void {
     clearTimeout(this.toastTimer);
     this.toast.textContent = text;
     this.toast.classList.add('is-visible');
-    this.toastTimer = window.setTimeout(() => this.toast.classList.remove('is-visible'), 1100);
+    this.toastTimer = window.setTimeout(() => this.toast.classList.remove('is-visible'), ms);
   }
 
   /** Start card: the child taps the boy or the girl who walks the journey (the tap starts it). */
@@ -271,13 +274,12 @@ export class JourneyUI {
   }
 
   finale(): Promise<'again' | 'story'> {
-    this.trail(4);
     const jars = el('div', 'journey-jars');
     jars.setAttribute('aria-hidden', 'true');
     for (let i = 0; i < 3; i++) {
       const j = el('span', 'journey-jar');
       j.style.animationDelay = `${0.25 + i * 0.18}s`;
-      j.innerHTML = svg(TRAIL[3][1]);
+      j.innerHTML = svg(JAR);
       jars.append(j);
     }
     return this.card2(
@@ -288,6 +290,21 @@ export class JourneyUI {
         ['Zur Geschichte', 'story'],
       ],
       jars,
+    );
+  }
+
+  /** The game's own offer when a child is stuck: one big «yes» turns every gesture into a tap. */
+  offerEasy(): Promise<'yes' | 'no'> {
+    const art = el('div', 'journey-offer-art', '👆');
+    art.setAttribute('aria-hidden', 'true');
+    return this.card2(
+      'Einfacher spielen?',
+      'Dann kommt unten ein grosser Knopf. Du tippst nur noch darauf.',
+      [
+        ['Ja, einfacher', 'yes'],
+        ['Nein, danke', 'no'],
+      ],
+      art,
     );
   }
 

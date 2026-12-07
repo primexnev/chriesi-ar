@@ -1,4 +1,5 @@
 import { Vector3, type Camera, type Object3D } from 'three';
+import { a11y } from '../ui/a11y';
 
 /**
  * Touch gestures for the journey game. The child is asked for one gesture at a time; the
@@ -258,6 +259,8 @@ export class GestureInput {
       return;
     }
     const ms = performance.now() - t.t0;
+    // «Einfach tippen»: any short touch anywhere does whatever is asked (the moves are buttons)
+    if (a11y.easyTap && w.kind !== 'swipe' && dist <= TAP_MAX_PX * 3) return this.finishNow();
     if (w.kind === 'tap') {
       if (dist <= TAP_MAX_PX * 2 && ms <= TAP_MAX_MS * 2) {
         if (!w.target || this.near(w.target, e.clientX, e.clientY)) return this.succeed('tap');
@@ -289,7 +292,7 @@ export class GestureInput {
   /** Keyboard: Space / Enter do any gesture, arrows do swipes (switch access, desktop). */
   private key = (e: KeyboardEvent): void => {
     const w = this.want;
-    if (!w || e.repeat) return;
+    if (!w || e.repeat || document.querySelector('dialog[open]')) return;
     const dir = KEY_DIR[e.key];
     if (e.key === ' ' || e.key === 'Enter') {
       e.preventDefault();

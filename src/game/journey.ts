@@ -1,3 +1,4 @@
+import { a11y, buzz, easyText, setA11y } from '../ui/a11y';
 import {
   Box3,
   BoxGeometry,
@@ -77,6 +78,17 @@ const CHERRIES = 5;
 const VOICE_LINES = ['SC3_C01', 'SC3_O01', 'R01', 'R02', 'R03', 'R04', 'R05', 'R06', 'SC3_C02'] as const;
 type VoiceId = (typeof VOICE_LINES)[number];
 const REACTIONS: VoiceId[] = ['R01', 'R02', 'R03', 'R04', 'R05', 'R06'];
+/** The words of the lines that have no hint or praise of their own on screen: shown as they are
+ *  said, so a child who cannot hear them (or plays without sound) reads them (narration.de.json). */
+const VOICE_CAPTION: Partial<Record<VoiceId, string>> = {
+  SC3_C01: 'Chriesisturm! Hilf mir pflücken!',
+  R01: 'Plopp!',
+  R02: 'Super!',
+  R03: 'Noch eine!',
+  R04: 'Juhui!',
+  R05: 'Gut gemacht!',
+  R06: 'Mmh, lecker!',
+};
 /** Page units per metre in the kitchen: the 6 m room fills the spread. */
 const KITCHEN = 0.16;
 const JARS = 3;
@@ -278,17 +290,12 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   const shadow = shadowDisc(0.7);
   world.root.add(runner.root, shadow);
   let s = 0;
-  // the trail at the top: 1 = on the way to the cherry tree, 2 = on to the finish
-  let trailStage = 0;
-  const treeStop = world.stops.tree;
   let y = 0;
   let lat = 0;
   let speed = 0;
   const tmp = new Vector3();
   const place = () => {
     const u = MathUtils.clamp(s / world.length, 0, 1);
-    if (trailStage === 1) ui.trailWalk(s / treeStop);
-    else if (trailStage === 2) ui.trailWalk((s - treeStop) / (world.length - treeStop));
     world.path.getPointAt(u, tmp);
     const t = world.path.getTangentAt(u);
     // `lat`: sideways off the middle of the path (a lane change), along the obstacles' own x
@@ -391,17 +398,23 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   gestures.onDrag = (dx, dy) => react.drag?.(dx, dy);
   /** Set while a known move is asked without a hint: a wrong stroke brings the hint at once. */
   let missHook: (() => void) | null = null;
+  /** Wrong strokes during the gesture asked now; three of them and the game offers «Einfacher?». */
+  let misses = 0;
+  let struggle: (() => void) | null = null;
   gestures.onMiss = () => {
     missHook?.();
     ui.nudge();
+    if (++misses >= 3) struggle?.();
   };
+  /** The «Einfacher?» card comes once per game at most, and never once easy taps are on. */
+  let easyOffered = false;
   const ring = tapRing(1.6);
   ring.visible = false;
   world.root.add(ring);
   let ringSize = 1;
   const offRing = clock.onUpdate((_dt, t) => {
     if (!ring.visible) return;
-    ring.scale.setScalar(ringSize * (1 + Math.sin(t * 6) * 0.12));
+    ring.scale.setScalar(ringSize * (a11y.calm ? 1 : 1 + Math.sin(t * 6) * 0.12));
   });
 
   /** In the kitchen the ring lies around the thing on the table, not on the ground. */
@@ -425,15 +438,56 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
     onHelp?: () => void,
     teachText?: string,
   ): Promise<SwipeDir | Want['kind']> => {
-    const kind: HintKind = want.kind === 'swipe' ? 'tap' : want.kind;
+    // «Nur tippen»: the hint card itself is the button, tapped once for every gesture
+    const easy = a11y.easyTap && want.kind !== 'swipe';
+    const kind: HintKind = want.kind === 'swipe' || easy ? 'tap' : want.kind;
+    if (easy) text = easyText(text);
+    const press = () => exp.complete();
+    // a child who is stuck on a gesture in the scene is offered taps instead, right there
+    misses = 0;
+    const offer = async () => {
+      if (easyOffered || a11y.easyTap || opts.autoplay || want.kind === 'swipe') return;
+      easyOffered = true;
+      if ((await ui.offerEasy()) !== 'yes') return;
+      setA11y('easyTap', true);
+      // from here on the card is the button
+      if (!settled) {
+        ui.hideHelp();
+        ui.hint('tap', easyText(text), undefined, press);
+      }
+    };
+    struggle = () => void offer();
     const move: Learn | null =
       racing && want.kind === 'swipe' ? (want.across || want.dir === 'left' || want.dir === 'right' || want.dir === 'side' ? 'side' : want.dir) : null;
     const teach = move !== null && !learned.has(move);
+    // the easy mode: the obstacles too are passed with the one big card button, which says what happens
+    const easyMove = a11y.easyTap && want.kind === 'swipe';
+    const moveText = () => {
+      const src = teachText ?? text;
+      const head = src.includes(':') ? `${src.slice(0, src.indexOf(':'))}!` : /^Drück/.test(src) ? '' : `${src.split('!')[0]}!`;
+      return `${head ? `${head} ` : ''}Tippe hier zum ${MOVE_NAME[move ?? 'side']}!`;
+    };
     let settled = false;
     let shown = false;
     // the moves on the way are a button with the move in it, not a swipe on the scene
     const exp =
-      want.kind === 'swipe'
+      want.kind === 'swipe' && easyMove
+        ? (() => {
+            let finish = () => {};
+            let open = true;
+            const done = new Promise<void>((resolve) => (finish = resolve));
+            return {
+              done: done.then(() => (want.dir === 'side' ? 'right' : want.dir) as SwipeDir),
+              complete: () => {
+                if (open) {
+                  open = false;
+                  finish();
+                }
+              },
+              cancel: () => (open = false),
+            };
+          })()
+        : want.kind === 'swipe'
         ? (() => {
             const b = ui.moveButton(move ?? 'side', MOVE_NAME[move ?? 'side']);
             return { done: b.done.then(() => (want.dir === 'side' ? 'right' : want.dir) as SwipeDir), complete: b.complete, cancel: () => ui.hideMove() };
@@ -442,10 +496,13 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
     const showHint = () => {
       if (settled || shown) return;
       shown = true;
-      ui.hint(kind, teach && teachText ? teachText : text, teach && move ? `Neu: ${MOVE_NAME[move]}` : undefined);
+      if (easyMove) ui.hint('tap', moveText(), undefined, press);
+      else ui.hint(kind, teach && teachText ? teachText : text, teach && move ? `Neu: ${MOVE_NAME[move]}` : undefined, easy ? press : undefined);
       void clock.wait(HELP_AFTER_MS).then(() => {
-        if (settled || want.kind === 'swipe') return; // a move button needs no «Weiter»
+        // a move button needs no «Weiter», nor does a card that is a button itself
+        if (settled || want.kind === 'swipe' || a11y.easyTap) return;
         ui.showHelp(() => exp.complete());
+        void offer();
         onHelp?.(); // the help line is said again when the child seems stuck
       });
     };
@@ -460,7 +517,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
     if (want.kind === 'swipe') {
       // the button says it all; a new move also gets its line under a «Neu» badge at once, a
       // known one a short line only if the walker has to wait at the obstacle
-      if (teach) showHint();
+      if (teach || easyMove) showHint();
       else void (arrived ?? Promise.resolve()).then(() => clock.wait(ARRIVE_HINT_MS * 3)).then(showHint);
     } else if (move !== null && !teach) {
       missHook = showHint;
@@ -468,8 +525,10 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
     } else showHint();
     if (opts.autoplay) void clock.wait(700).then(() => !settled && exp.complete());
     const result = await exp.done;
+    buzz();
     settled = true;
     missHook = null;
+    struggle = null;
     if (move) learned.add(move);
     ring.visible = false;
     ui.hideHelp();
@@ -491,6 +550,8 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   let speaking: AudioBufferSourceNode | null = null;
   const say = async (id: VoiceId) => {
     const b = await voiceBuffer(id);
+    const caption = VOICE_CAPTION[id];
+    if (caption) ui.praise(caption, Math.max(1100, (b?.duration ?? 1.2) * 1000 + 500));
     if (!b || !opts.audio) return;
     try {
       speaking?.stop();
@@ -738,8 +799,6 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
           runner.pose = 'idle';
         }
         praise('Die Hutte ist voll! Juhui!');
-        trailStage = 2;
-        ui.trail(2);
         void say('SC3_C02');
         place();
       },
@@ -758,13 +817,13 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   // The race starts like the real Chriesisturm: with the bell.
   // the Chriesigloggä is the biggest bell of St. Michael's church (the Zytturm without that model)
   const bellText = world.bell === world.tower ? 'Tippe auf den leuchtenden Turm: die Glocke läutet!' : 'Tippe auf die leuchtende Kirche: die Chriesigloggä läutet!';
-  ui.trail(0);
   // the bell's church glows on the screen so a child sees at once where to tap, and the spot
   // itself is a big button; nobody taps for a while, the bell rings by itself and the race starts
   const bellBox = new Box3().setFromObject(world.bell);
   const bellTop = new Vector3((bellBox.min.x + bellBox.max.x) / 2, bellBox.min.y + (bellBox.max.y - bellBox.min.y) * 0.6, (bellBox.min.z + bellBox.max.z) / 2);
   const bellScr = new Vector3();
-  const spot = ui.spot('Glocke läuten', () => gestures.finishNow());
+  // with «Nur tippen» the hint card is the one place to tap, so no second glowing spot
+  const spot = a11y.easyTap ? null : ui.spot('Glocke läuten', () => gestures.finishNow());
   const offSpot = stage.onFrame(() => {
     const cam = stage.tracker?.camera;
     if (!cam) return;
@@ -773,18 +832,16 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
     // kept whole on the screen even when the church stands at the map's edge
     const x = MathUtils.clamp(((bellScr.x + 1) / 2) * rect.width, 40, rect.width - 40);
     const y = MathUtils.clamp(((1 - bellScr.y) / 2) * rect.height, 80, rect.height - 170);
-    spot.place(x + rect.left, y + rect.top);
+    spot?.place(x + rect.left, y + rect.top);
   });
   let bellRung = false;
   void clock.wait(BELL_AUTO_MS).then(() => !bellRung && gestures.finishNow());
   await ask({ kind: 'tap', target: world.bell }, bellText, world.bell);
   bellRung = true;
   offSpot();
-  spot.remove();
+  spot?.remove();
   sfx.bell();
   praise('Los!');
-  trailStage = 1;
-  ui.trail(1);
   void say('SC3_C01'); // «Chriesisturm! Hilf mir pflücken!»
   steps.sort((a, b) => a.at - b.at);
   for (const step of steps) {
@@ -816,7 +873,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   racing = false;
   runner.pose = 'cheer';
   sfx.fanfare();
-  const offConfetti = confetti(world.root, runner.root.position, clock);
+  const offConfetti = a11y.calm ? () => {} : confetti(world.root, runner.root.position, clock);
   await clock.wait(600);
   await ui.raceWon();
   offConfetti();
@@ -842,8 +899,6 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   room.root.add(ring);
   ringOnTable = true;
   holder.add(room.root);
-  trailStage = 3;
-  ui.trail(3);
   const offRoom = clock.onUpdate((dt, t) => {
     room.update(t, dt);
     kitchen.update(dt, t);

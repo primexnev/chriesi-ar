@@ -19,6 +19,7 @@ import { requestOrientationPermission } from './tracking/device-orientation';
 import { MindARTracker, prefetchAR } from './tracking/mindar-tracker';
 import { TrackerError, type Tracker } from './tracking/types';
 import { prefetchXR8, XR8Tracker } from './tracking/xr8-tracker';
+import { createA11yPanel } from './ui/a11y';
 import { Hud } from './ui/hud';
 import { Loading, notify, ScanHint, showFatal, showStartScreen } from './ui/overlays';
 import { Subtitles } from './ui/subtitles';
@@ -72,17 +73,6 @@ async function playGame(stage: Stage): Promise<void> {
     speed: Number(params.get('speed')) || 1,
     autoplay: params.has('autoplay'),
     startAt: params.get('at'),
-  });
-}
-
-function addSoundButton(hud: Hud): void {
-  const soundBtn = hud.addCorner({
-    icon: 'soundOn',
-    label: 'Ton aus',
-    onClick: () => {
-      audio.setMuted(!audio.isMuted);
-      Hud.setIcon(soundBtn, audio.isMuted ? 'soundOff' : 'soundOn', audio.isMuted ? 'Ton an' : 'Ton aus');
-    },
   });
 }
 
@@ -211,16 +201,17 @@ async function start3D(): Promise<void> {
   wireTracking(tracker);
 
   // ---- HUD
-  addSoundButton(hud);
-  const subBtn = hud.addCorner({
-    icon: 'subtitles',
-    label: 'Untertitel aus',
-    onClick: () => {
-      subtitles.setEnabled(!subtitles.isEnabled);
-      subBtn.classList.toggle('is-off', !subtitles.isEnabled);
-      subBtn.setAttribute('aria-label', subtitles.isEnabled ? 'Untertitel aus' : 'Untertitel an');
-    },
-  });
+  // one gear button: the easy mode, sound, subtitles and the rest in one panel; the game waits
+  // while it is open
+  const settings = createA11yPanel(
+    uiEl,
+    [
+      { id: 'sound', pic: '🔊', title: 'Ton', text: 'Musik und Stimmen.', get: () => !audio.isMuted, set: (on) => audio.setMuted(!on) },
+      { id: 'subtitles', pic: '💬', title: 'Untertitel', text: 'Was gesagt wird, steht unten.', get: () => subtitles.isEnabled, set: (on) => subtitles.setEnabled(on) },
+    ],
+    (open) => hold('settings', open),
+  );
+  hud.addCorner({ icon: 'gear', label: 'Einstellungen', onClick: () => settings.open() });
 
   if (showPerf) {
     mountPerfOverlay(uiEl, stage, () => `${stage.tracker?.kind ?? '-'} · ${caps.quality}${caps.isIOS ? ' · iOS' : ''}`);
