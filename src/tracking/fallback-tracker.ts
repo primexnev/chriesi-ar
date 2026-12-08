@@ -33,6 +33,7 @@ export class FallbackTracker implements Tracker {
   private readonly homeDistance: number;
   private focusTarget: Vector3 | null = null;
   private focusDistance = 0;
+  private overviewWidth = 1.87;
 
   constructor(
     private readonly container: HTMLElement,
@@ -119,6 +120,7 @@ export class FallbackTracker implements Tracker {
   /** Bird's-eye view of a board larger than the page (the journey game), or back to normal. */
   overview(on: boolean, width = 1.87): void {
     // a tall phone screen needs the camera further back to fit the board's width
+    this.overviewWidth = width;
     const k = Math.min(1.9, Math.max(1, 1.3 / this.camera.aspect)) * (width / 1.87);
     this.controls.maxDistance = on ? 2.9 * k + 0.4 : 1.8;
     if (on) {
@@ -126,6 +128,28 @@ export class FallbackTracker implements Tracker {
       this.controls.target.set(0, 0, 0.04);
       this.camera.position.set(0, 1.95 * k, 1.08 * k); // close enough that the board fills the width
     } else this.focus(null);
+    this.controls.update();
+  }
+
+  /** The race's close-up: low behind the middle of the page, where the game keeps the walker;
+   *  one finger turns the view round the walker, as far as it likes. */
+  chase(on: boolean): void {
+    this.focusTarget = null;
+    if (!on) {
+      this.controls.minPolarAngle = 0.35;
+      this.controls.minAzimuthAngle = -0.9;
+      this.controls.maxAzimuthAngle = 0.9;
+      this.controls.minDistance = 0.55;
+      this.overview(true, this.overviewWidth);
+      return;
+    }
+    this.controls.minDistance = 0.3;
+    this.controls.maxDistance = 1.8;
+    this.controls.minPolarAngle = 0.5;
+    this.controls.minAzimuthAngle = -Infinity;
+    this.controls.maxAzimuthAngle = Infinity;
+    this.controls.target.set(0, 0.06, 0);
+    this.camera.position.set(0, 0.5, 0.95);
     this.controls.update();
   }
 

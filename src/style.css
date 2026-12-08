@@ -601,6 +601,16 @@ button:focus-visible { outline: 3px solid var(--zug-blue); outline-offset: 5px; 
   .journey-jar, .journey-spot, .journey-spot-hand { animation: none; }
   .journey-spot-glow { animation: none; transform: scale(1.1); }
 }
+.journey-count { position: absolute; left: 50%; top: 40%; transform: translate(-50%, -50%); display: grid; place-items: center; min-width: 132px; height: 132px; padding: 0 26px; border-radius: 66px; background: #2e241ee8; color: #fff; box-shadow: 0 6px 24px #0005; font: 800 84px/1 ui-rounded, system-ui, sans-serif; pointer-events: none; }
+.journey-count[hidden], .journey-view[hidden] { display: none; }
+.journey-count.is-go { background: var(--cherry); font-size: 64px; }
+.journey-count.is-pop { animation: journey-pop .3s ease-out; }
+.journey-view { position: absolute; left: 14px; top: calc(18px + var(--safe-top)); display: flex; align-items: center; gap: 8px; min-height: 52px; padding: 0 18px 0 12px; border: 0; border-radius: 26px; background: var(--cream); color: var(--ink); box-shadow: 0 3px 12px #0003; font: 700 18px/1 ui-rounded, system-ui, sans-serif; pointer-events: auto; cursor: pointer; }
+.journey-view[aria-pressed='true'] { background: var(--cherry); color: #fff; }
+.journey-view-pic { font-size: 24px; }
+.journey-view:focus-visible { outline: 4px solid var(--zug-blue); outline-offset: 3px; }
+.a11y-big .journey-view { font-size: 21px; min-height: 58px; }
+.a11y-calm .journey-count.is-pop { animation: none; }
 @keyframes journey-pop { from { transform: translate(-50%, -50%) scale(.5); opacity: 0; } to { transform: translate(-50%, -50%) scale(1); opacity: 1; } }
 
 /* ------------------------------------------------------------------ «Hilfen» (accessibility) */

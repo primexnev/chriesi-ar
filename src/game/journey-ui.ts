@@ -41,6 +41,9 @@ export class JourneyUI {
   private readonly moveLabel = el('span', 'journey-move-label');
   private onMove: (() => void) | null = null;
   private readonly toast = el('div', 'journey-toast');
+  private readonly count = el('div', 'journey-count');
+  private readonly view = el('button', 'journey-view') as HTMLButtonElement;
+  private onView: (() => void) | null = null;
   private onHelp: (() => void) | null = null;
   /** Set while the hint card is itself the button («Nur tippen»). */
   private hintPress: (() => void) | null = null;
@@ -88,7 +91,16 @@ export class JourneyUI {
       if (e.detail === 0) this.pressMove(); // keyboard (Enter / Space on the focused button)
     });
     window.addEventListener('keydown', this.moveKey);
-    this.root.append(this.card, this.move, this.help, this.toast);
+    this.count.setAttribute('aria-live', 'assertive');
+    this.count.hidden = true;
+    this.view.type = 'button';
+    this.view.hidden = true;
+    this.view.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.view.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.onView?.();
+    });
+    this.root.append(this.card, this.move, this.help, this.toast, this.count, this.view);
     parent.appendChild(this.root);
   }
 
@@ -168,6 +180,35 @@ export class JourneyUI {
     };
   }
 
+  /** The start of the race: one big number in the middle of the screen (`null` hides it). */
+  countdown(text: string | null): void {
+    this.count.hidden = text === null;
+    if (text === null) return;
+    this.count.textContent = text;
+    this.count.classList.toggle('is-go', !/^\d$/.test(text));
+    // the pop starts again for every number
+    this.count.classList.remove('is-pop');
+    void this.count.offsetWidth;
+    this.count.classList.add('is-pop');
+  }
+
+  /**
+   * The race's view switch at the top left: «Mitlaufen» goes close behind the walker,
+   * «Ganzer Weg» back to the whole map. `on`: the close view is on now.
+   */
+  viewButton(on: boolean | null, onPress?: () => void): void {
+    this.view.hidden = on === null;
+    if (on === null) {
+      this.onView = null;
+      return;
+    }
+    if (onPress) this.onView = onPress;
+    const label = on ? 'Ganzer Weg' : 'Mitlaufen';
+    this.view.innerHTML = `<span class="journey-view-pic" aria-hidden="true">${on ? '🗺️' : '🎥'}</span><span>${label}</span>`;
+    this.view.setAttribute('aria-pressed', String(on));
+    this.view.setAttribute('aria-label', 'Mitlaufen');
+  }
+
   /** `teach`: the first time a move is shown, a «Neu» badge names it and the card stands out. */
   hint(kind: HintKind, text: string, teach?: string, onPress?: () => void): void {
     this.hintPress = onPress ?? null;
@@ -244,7 +285,7 @@ export class JourneyUI {
       box.setAttribute('aria-label', 'Chriesi-Reise');
       box.append(
         el('h2', 'journey-card-title', 'Chriesi-Reise'),
-        el('p', 'journey-card-body', 'Geh den Weg, pflück Kirschen und koch Konfi in der Chriesi-Chuchi. Wer läuft mit? Tippe auf ein Kind!'),
+        el('p', 'journey-card-body', 'Wer läuft mit? Tippe auf ein Kind!'),
       );
       const row = el('div', 'journey-pick');
       for (const [who, label] of [['boy', 'Junge'], ['girl', 'Mädchen']] as const) {
@@ -270,7 +311,7 @@ export class JourneyUI {
 
   /** The walk is over: «Bravo!» before the kitchen opens (the tap moves on). */
   async raceWon(): Promise<void> {
-    await this.card2('Bravo!', 'Du bist am Ziel! Alle jubeln dir zu.', [['In die Chriesi-Chuchi', 'go']]);
+    await this.card2('Bravo!', 'Du bist am Ziel!', [['In die Chriesi-Chuchi', 'go']]);
   }
 
   finale(): Promise<'again' | 'story'> {

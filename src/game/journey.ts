@@ -20,9 +20,11 @@ import {
   InstancedMesh,
   Matrix4,
   MeshBasicMaterial,
+  PerspectiveCamera,
   PlaneGeometry,
   Quaternion,
-  type Mesh,
+  RingGeometry,
+  Mesh,
 } from 'three';
 import { AssetLibrary } from '../core/assets';
 import { StoryClock, easeOut } from '../core/clock';
@@ -111,6 +113,22 @@ const PEAKS_SHOW = 0.62;
 const PEAKS_HIDE = 0.74;
 /** The bell rings by itself if nobody has tapped it by then, and the race starts. */
 const BELL_AUTO_MS = 7000;
+/** The Chriesigloggä strikes this often, this far apart (ms), and its sound rings out over the town. */
+const BELL_STRIKES = 5;
+const BELL_EVERY = 750;
+/** The countdown after the bell: one number this long (ms), then «Los!». */
+const COUNT_MS = 800;
+/** Nobody taps at «Los!»: the walker sets off by itself after this long. */
+const GO_AUTO_MS = 6000;
+/** A tap this soon after «Los!» (ms) is praised as quick. */
+const QUICK_MS = 1200;
+/** «Mitlaufen»: the map this much bigger, turned so the walker runs away from the child, and the
+ *  middle of the page this far (m) ahead of the walker, so the way in front shows. */
+const FOLLOW_ZOOM = 2.2;
+const FOLLOW_AHEAD = 6;
+/** The camera's near plane at this share of its distance to the page: the half-timber close on
+ *  the house fronts no longer flickers into the walls when seen from far off. */
+const NEAR_SHARE = 0.1;
 const MOVE_NAME: Record<Learn, string> = { up: 'Springen', down: 'Ducken', side: 'Ausweichen' };
 /** How far before the stop (metres) the move's button comes up: the walker is close by then, the
  *  obstacle right ahead (≈ 1 s at WALK, then the walker waits at the stop), never far off. */
@@ -188,8 +206,27 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   const hemi = new HemisphereLight(0xeaf3ff, 0xe0cfa8, 1.8);
   const sun = new DirectionalLight(0xffffff, 2.2);
   sun.position.set(-0.4, 1, 0.6);
-  holder.add(board, hemi, sun, sun.target);
+  // «Mitlaufen» moves and turns the map under the page (in AR the phone stays the camera)
+  const follow = new Group();
+  follow.name = 'journey-follow';
+  follow.add(board);
+  holder.add(follow, hemi, sun, sun.target);
   stage.content.add(holder);
+  // depth precision: the near plane follows the camera's distance to the page
+  const camAt = new Vector3();
+  const pageAt = new Vector3();
+  const near0 = stage.tracker?.camera instanceof PerspectiveCamera ? stage.tracker.camera.near : 0.01;
+  const offDepth = stage.onFrame(() => {
+    const cam = stage.tracker?.camera;
+    if (!(cam instanceof PerspectiveCamera)) return;
+    cam.getWorldPosition(camAt);
+    holder.getWorldPosition(pageAt);
+    const want = Math.max(near0, camAt.distanceTo(pageAt) * NEAR_SHARE);
+    if (Math.abs(cam.near - want) > want * 0.1) {
+      cam.near = want;
+      cam.updateProjectionMatrix();
+    }
+  });
   // the painted mountains only stand up when the camera looks across the board (down at the
   // houses), and sink away again from above, where they would only hide the map's far side
   const look = new Vector3();
@@ -362,6 +399,52 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
       if (d < CHEER_NEAR * 1.5) kid.update(dt, 0);
     });
     carryBasket();
+  });
+
+  // ---- «Mitlaufen»: on the race the map grows round the walker and turns with it, so the walker
+  // stays in the middle of the page and runs away from the child. Nothing moves the camera (in AR the
+  // phone is the camera, and the child still looks round by moving it); the 3D view goes low behind.
+  /** On the race (from «Los!» to the finish): only then may the close view be on. */
+  let raceView = false;
+  let chased = false;
+  /** The close view's state now (eased): zoom, turn, and the map point in the middle of the page. */
+  let fz = 1;
+  let fr = 0;
+  const fAt = new Vector3();
+  const fWant = new Vector3();
+  const fAxis = new Vector3(0, 1, 0);
+  const offFollow = stage.onFrame((dt) => {
+    const on = raceView && a11y.follow;
+    if (on !== chased) {
+      chased = on;
+      tracker.chase?.(on);
+      // one finger turns the view round the walker in the close view; the map stays still otherwise
+      tracker.lockView?.(!on);
+      ui.viewButton(raceView ? on : null);
+    }
+    const k = 1 - Math.exp(-dt * (on ? 5 : 3.5));
+    let rWant = 0;
+    if (on) {
+      // the walker's way in board space, and the point a little ahead of it
+      const turn = world.root.rotation.y + runner.root.rotation.y;
+      fWant.set(-Math.sin(turn) * FOLLOW_AHEAD, 0, -Math.cos(turn) * FOLLOW_AHEAD).add(runner.root.position);
+      fWant.applyMatrix4(world.root.matrix).applyMatrix4(board.matrix);
+      // only across the page: the map stays on the paper, never sinks under it
+      fWant.y = 0;
+      rWant = -turn;
+    } else fWant.set(0, 0, 0);
+    fz += ((on ? FOLLOW_ZOOM : 1) - fz) * k;
+    fAt.lerp(fWant, k);
+    fr += Math.atan2(Math.sin(rWant - fr), Math.cos(rWant - fr)) * k;
+    if (!on && Math.abs(fz - 1) < 1e-3 && fAt.lengthSq() < 1e-8 && Math.abs(fr) < 1e-3) {
+      fz = 1;
+      fr = 0;
+      fAt.set(0, 0, 0);
+    }
+    // page = zoom × turn × (board − the point in the middle)
+    follow.scale.setScalar(fz);
+    follow.rotation.y = fr;
+    follow.position.copy(fAt).applyAxisAngle(fAxis, fr).multiplyScalar(-fz);
   });
 
   /** Walk along the path to `to` (metres from the start). */
@@ -698,7 +781,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   const freeSide = (obj: Object3D, what: string): Omit<Move, 'at'> => ({
     move: 'side',
     ask: async () => {
-      await ask({ kind: 'swipe', dir: 'side' }, `${what}: drück auf «Ausweichen»!`, obj);
+      await ask({ kind: 'swipe', dir: 'side' }, `${what}! Weich aus!`, obj);
     },
     act: async (stop) => {
       sfx.whoosh();
@@ -710,7 +793,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   const jump = (log: Object3D): Omit<Move, 'at'> => ({
     move: 'up',
     ask: async () =>
-      void (await ask({ kind: 'swipe', dir: 'up' }, 'Drück auf «Springen»!', log, 1, undefined, 'Ein Baumstamm! Drück auf «Springen», dann springst du drüber.')),
+      void (await ask({ kind: 'swipe', dir: 'up' }, 'Drück auf «Springen»!', log, 1, undefined, 'Ein Baumstamm! Spring drüber!')),
     act: async (stop) => {
       sfx.whoosh();
       runner.pose = 'jump';
@@ -727,7 +810,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   const duck = (garland: Object3D): Omit<Move, 'at'> => ({
     move: 'down',
     ask: async () =>
-      void (await ask({ kind: 'swipe', dir: 'down' }, 'Drück auf «Ducken»!', garland, 1, undefined, 'Eine Girlande! Drück auf «Ducken», dann duckst du dich drunter durch.')),
+      void (await ask({ kind: 'swipe', dir: 'down' }, 'Drück auf «Ducken»!', garland, 1, undefined, 'Eine Girlande! Duck dich!')),
     act: async (stop) => {
       sfx.whoosh();
       runner.pose = 'slide';
@@ -750,11 +833,11 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
       ask: async () => {
         await ask(
           { kind: 'swipe', dir: 'side' },
-          'Drück auf «Ausweichen»: lauf um die Kiste!',
+          'Drück auf «Ausweichen»!',
           crate,
           1,
           undefined,
-          'Eine Kiste! Drück auf «Ausweichen», dann läufst du drum herum.',
+          'Eine Kiste! Lauf drum herum!',
         );
       },
       act: async (stop) => {
@@ -816,33 +899,67 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   void opts.music?.start();
   // The race starts like the real Chriesisturm: with the bell.
   // the Chriesigloggä is the biggest bell of St. Michael's church (the Zytturm without that model)
-  const bellText = world.bell === world.tower ? 'Tippe auf den leuchtenden Turm: die Glocke läutet!' : 'Tippe auf die leuchtende Kirche: die Chriesigloggä läutet!';
+  const bellText = world.bell === world.tower ? 'Tippe auf den leuchtenden Turm!' : 'Tippe auf die leuchtende Kirche!';
   // the bell's church glows on the screen so a child sees at once where to tap, and the spot
   // itself is a big button; nobody taps for a while, the bell rings by itself and the race starts
   const bellBox = new Box3().setFromObject(world.bell);
   const bellTop = new Vector3((bellBox.min.x + bellBox.max.x) / 2, bellBox.min.y + (bellBox.max.y - bellBox.min.y) * 0.6, (bellBox.min.z + bellBox.max.z) / 2);
-  const bellScr = new Vector3();
+  /** A big glowing spot (a button) kept over `at` on the screen; returns its remover. */
+  const spotOver = (label: string, at: () => Vector3, onTap: () => void) => {
+    const spot = ui.spot(label, onTap);
+    const scr = new Vector3();
+    const off = stage.onFrame(() => {
+      const cam = stage.tracker?.camera;
+      if (!cam) return;
+      const rect = tracker.inputElement.getBoundingClientRect();
+      scr.copy(at()).project(cam);
+      // kept whole on the screen even when the thing stands at the map's edge
+      const x = MathUtils.clamp(((scr.x + 1) / 2) * rect.width, 40, rect.width - 40);
+      const y = MathUtils.clamp(((1 - scr.y) / 2) * rect.height, 80, rect.height - 170);
+      spot.place(x + rect.left, y + rect.top);
+    });
+    return () => {
+      off();
+      spot.remove();
+    };
+  };
   // with «Nur tippen» the hint card is the one place to tap, so no second glowing spot
-  const spot = a11y.easyTap ? null : ui.spot('Glocke läuten', () => gestures.finishNow());
-  const offSpot = stage.onFrame(() => {
-    const cam = stage.tracker?.camera;
-    if (!cam) return;
-    const rect = tracker.inputElement.getBoundingClientRect();
-    bellScr.copy(bellTop).project(cam);
-    // kept whole on the screen even when the church stands at the map's edge
-    const x = MathUtils.clamp(((bellScr.x + 1) / 2) * rect.width, 40, rect.width - 40);
-    const y = MathUtils.clamp(((1 - bellScr.y) / 2) * rect.height, 80, rect.height - 170);
-    spot?.place(x + rect.left, y + rect.top);
-  });
+  const offBellSpot = a11y.easyTap ? () => {} : spotOver('Glocke läuten', () => bellTop, () => gestures.finishNow());
   let bellRung = false;
   void clock.wait(BELL_AUTO_MS).then(() => !bellRung && gestures.finishNow());
   await ask({ kind: 'tap', target: world.bell }, bellText, world.bell);
   bellRung = true;
-  offSpot();
-  spot?.remove();
-  sfx.bell();
-  praise('Los!');
+  offBellSpot();
+  // the Chriesigloggä rings out for a while: strike after strike, rings of sound spread over the
+  // town from the tower and the church nods with every strike
+  const waves = ringBell(world, bellTop, clock);
+  for (let i = 0; i < BELL_STRIKES; i++) sfx.bell((i * BELL_EVERY) / 1000);
+  ui.praise('Die Chriesigloggä läutet!', BELL_STRIKES * BELL_EVERY);
+  await clock.wait(BELL_EVERY * 2);
   void say('SC3_C01'); // «Chriesisturm! Hilf mir pflücken!»
+  await clock.wait(BELL_EVERY * (BELL_STRIKES - 2));
+  // ---- 3, 2, 1 … then the child sets the walker off: a glowing «Los!» over the walker
+  for (const n of ['3', '2', '1']) {
+    ui.countdown(n);
+    sfx.beep();
+    await clock.wait(COUNT_MS);
+  }
+  ui.countdown('Los!');
+  sfx.beep(true);
+  const goAt = clock.time;
+  const goPt = new Vector3();
+  const offGoSpot = a11y.easyTap ? () => {} : spotOver('Los', () => runner.root.getWorldPosition(goPt).setY(goPt.y + 0.05), () => gestures.finishNow());
+  let gone = false;
+  void clock.wait(GO_AUTO_MS).then(() => !gone && gestures.finishNow());
+  await ask({ kind: 'tap' }, 'Tippe: los!');
+  gone = true;
+  offGoSpot();
+  waves();
+  ui.countdown(null);
+  praise(clock.time - goAt < QUICK_MS / 1000 ? 'Blitzschnell!' : 'Los!');
+  // the race is on: now the child may go close behind the walker
+  raceView = true;
+  ui.viewButton(a11y.follow, () => setA11y('follow', !a11y.follow));
   steps.sort((a, b) => a.at - b.at);
   for (const step of steps) {
     const stop = Math.max(s, step.at - STOP_GAP);
@@ -865,12 +982,13 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
     arrived = null;
     hurry = 1;
     await step.act(stop);
-    if (teach) ui.praise(`${MOVE_NAME[step.move]}: gelernt!`);
   }
   await walkTo(world.length);
 
   // ---- the race is won: the walker cheers, confetti rains, «Bravo!» — then the kitchen
   racing = false;
+  // back to the whole map for the cheering and the kitchen
+  raceView = false;
   runner.pose = 'cheer';
   sfx.fanfare();
   const offConfetti = a11y.calm ? () => {} : confetti(world.root, runner.root.position, clock);
@@ -977,7 +1095,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
         if (s >= 3) gestures.finishNow();
       },
     };
-    await ask({ kind: 'scoop' }, i === 0 ? 'Nimm die Kelle: in den Topf, dann zum Glas!' : `Noch ${JARS - i} Glas!`, kitchen.pot, 0.42);
+    await ask({ kind: 'scoop' }, i === 0 ? 'Kelle: vom Topf ins Glas!' : `Noch ${JARS - i} Glas!`, kitchen.pot, 0.42);
     react = {};
     // help, the keyboard or the review pilot: the ladle finishes the way by itself
     if (s < 3) {
@@ -1008,6 +1126,12 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   offRods();
   offFrame();
   offPeaks();
+  offFollow();
+  offDepth();
+  if (tracker.camera instanceof PerspectiveCamera) {
+    tracker.camera.near = near0;
+    tracker.camera.updateProjectionMatrix();
+  }
   gestures.dispose();
   ui.dispose();
   holder.removeFromParent();
@@ -1435,6 +1559,53 @@ function buildKitchen(kids: Runner[] | null) {
  * Confetti over the finish: little paper squares in the town's colours fall around `at`, turning
  * and drifting, for a few seconds. Returns a function that removes it.
  */
+/**
+ * The Chriesigloggä rings: golden rings of sound spread over the town from the bell, one per
+ * strike, and the church nods a little with each. `at` is in scene space. Returns the remover
+ * (the rings run on until then). Nothing moves when the child asked for calm.
+ */
+function ringBell(world: JourneyWorld, at: Vector3, clock: StoryClock): () => void {
+  if (a11y.calm) return () => {};
+  const from = world.root.worldToLocal(at.clone());
+  const geo = new RingGeometry(0.7, 1, 40);
+  const rings = Array.from({ length: BELL_STRIKES }, () => {
+    const m = new MeshBasicMaterial({ color: 0xffd66b, transparent: true, opacity: 0, side: DoubleSide, depthWrite: false });
+    const r = new Mesh(geo, m);
+    r.rotation.x = -Math.PI / 2;
+    r.position.copy(from);
+    r.visible = false;
+    world.root.add(r);
+    return r;
+  });
+  const bell = world.bell;
+  const base = bell.scale.clone();
+  const start = clock.time;
+  const RING_S = 2.2;
+  const off = clock.onUpdate((_dt, t) => {
+    const age = t - start;
+    rings.forEach((r, i) => {
+      const k = (age - (i * BELL_EVERY) / 1000) / RING_S;
+      r.visible = k > 0 && k < 1;
+      if (!r.visible) return;
+      r.scale.setScalar(2 + k * 18);
+      (r.material as MeshBasicMaterial).opacity = 0.95 * (1 - k * k);
+    });
+    // a short nod at every strike, still again after the last
+    const strike = (age * 1000) % BELL_EVERY;
+    const nod = age * 1000 < BELL_STRIKES * BELL_EVERY ? Math.sin(Math.min(1, strike / 300) * Math.PI) * 0.06 : 0;
+    bell.scale.set(base.x * (1 + nod * 0.5), base.y * (1 + nod), base.z * (1 + nod * 0.5));
+  });
+  return () => {
+    off();
+    bell.scale.copy(base);
+    rings.forEach((r) => {
+      r.removeFromParent();
+      (r.material as MeshBasicMaterial).dispose();
+    });
+    geo.dispose();
+  };
+}
+
 function confetti(parent: Object3D, at: Vector3, clock: { onUpdate(fn: (dt: number) => void): () => void }): () => void {
   const COLORS = [PALETTE.cherry, 0xffffff, PALETTE.zugBlue, 0xf2b134];
   const N = 140;

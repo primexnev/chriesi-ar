@@ -31,6 +31,9 @@ export interface Tracker {
   focus?(target: Vector3 | null, distance?: number): void;
   /** Optional: a bird's-eye view of content larger than the page (3D view only). */
   overview?(on: boolean, width?: number): void;
+  /** Optional: a low view from behind the middle of the page, for the race's close-up (3D view only;
+   *  in AR the phone is the camera and the content moves under it instead). */
+  chase?(on: boolean): void;
   /** Optional: stop one-finger camera orbiting while a drag gesture belongs to the story. */
   lockView?(locked: boolean): void;
 }

@@ -7,12 +7,15 @@
  *   calm       less motion: no CSS animations, no confetti, a still ring
  *              (starts on when the device asks for reduced motion)
  *   vibrate    a short buzz when a gesture is done (only where the phone can vibrate)
+ *   follow     on the race the view stays close behind the walker and turns with it (AR too:
+ *              the board moves under the phone, the child can still look all round)
  */
 export interface A11ySettings {
   easyTap: boolean;
   bigText: boolean;
   calm: boolean;
   vibrate: boolean;
+  follow: boolean;
 }
 
 const KEY = 'chriesi-a11y';
@@ -20,7 +23,7 @@ const canVibrate = typeof navigator !== 'undefined' && 'vibrate' in navigator;
 
 function load(): A11ySettings {
   const calmByDevice = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const base: A11ySettings = { easyTap: false, bigText: false, calm: calmByDevice, vibrate: false };
+  const base: A11ySettings = { easyTap: false, bigText: false, calm: calmByDevice, vibrate: false, follow: false };
   try {
     return { ...base, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<A11ySettings>) };
   } catch {
@@ -63,6 +66,7 @@ export function easyText(text: string): string {
   // the words say what happens, the card is where: «Glocke läuten: tippe hier!»
   if (/^Tippe auf (die leuchtende Kirche|den leuchtenden Turm)/.test(text)) return 'Glocke läuten: tippe hier!';
   if (/^Tippe auf die Chriesi/.test(text)) return 'Chriesi pflücken: tippe hier!';
+  if (/^Tippe: los/.test(text)) return 'Los: tippe hier!';
   if (/^Tippe\b/.test(text)) return 'Tippe hier!';
   const i = text.indexOf(':');
   return i > 0 ? `${text.slice(0, i)}: tippe hier!` : `${text} Tippe hier!`;
@@ -97,6 +101,7 @@ const own = (key: keyof A11ySettings, pic: string, title: string, text: string):
 export function createA11yPanel(parent: HTMLElement, extra: PanelOption[], onToggle: (open: boolean) => void = () => {}): { open(): void } {
   const options = [
     own('easyTap', '👆', 'Einfacher Modus', 'Unten kommt ein grosser Knopf. Tippe darauf, dann geht es weiter.'),
+    own('follow', '🎥', 'Mitlaufen', 'Beim Rennen bist du ganz nah hinter dem Kind.'),
     ...extra,
     own('bigText', '🔠', 'Grosse Schrift', 'Alle Wörter sind grösser.'),
     own('calm', '🐢', 'Ruhiger', 'Weniger Wackeln, kein Konfetti.'),
