@@ -37,7 +37,7 @@ import { buildJourneyWorld, MAP_HALF_W, shadowDisc, tapRing, villager, type Jour
 import { JourneyUI, type HintKind } from './journey-ui';
 import { fishingRod } from './journey-angler';
 import { gameModelUrls } from './models';
-import { Runner, runnerPlaceholder } from './runner';
+import { gameLadder, LADDER_LENGTH, Runner, runnerPlaceholder } from './runner';
 
 /*
  * «Chriesi-Reise» — the game after the story, rebuilt after the teachers' review:
@@ -143,6 +143,11 @@ const TEACH_PACE = 0.55;
 const SUPPORTERS = ['supporterBoy1', 'supporterGirl1', 'supporterBoy2'] as const;
 /** Size of the cheering children (the walker is RUNNER). */
 const SUPPORTER = 1.35;
+/** The two racers' distance along the path, and how far the shared ladder sticks out at each end. */
+const PAIR_GAP = 2.6;
+const PAIR_OVERHANG = 0.45;
+/** Rail to rail of the shared ladder on its side (the child's ladder is ≈ 0.5 m wide, ×0.6 of the walker's scale). */
+const LADDER_RAILS = 0.5 * RUNNER * 0.6;
 /** They cheer while the walker is this close (map metres), and stand waving otherwise. */
 const CHEER_NEAR = 14;
 /** At most this many children stand about on the squares (each one is a skinned model). */
@@ -315,10 +320,12 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
     library.animations(runnerKey),
   );
   runner.root.scale.setScalar(RUNNER);
-  // no ladder on this walk (it swept through the people beside the path): a basket in the hand instead
-  runner.carrying = false;
+  // no ladder of its own (on one shoulder it swept through the people beside the path): the walker and
+  // the other racer carry one ladder together, in line along the path, as in the real Chriesisturm;
+  // the basket hangs from the free (left) hand
+  runner.carrying = true;
   runner.ladder.removeFromParent();
-  const hand = runner.model.getObjectByName('Hand_R') ?? runner.model.getObjectByName('arm_R');
+  const hand = runner.model.getObjectByName('Hand_L') ?? runner.model.getObjectByName('arm_L');
   const bask = basket();
   bask.scale.setScalar(BASKET);
   world.root.add(bask);
@@ -363,7 +370,93 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   // squares (the primitive villagers stay only without the models). The square crowd also has the
   // racer the player did not pick.
   const otherRacer = runnerKey === 'raceRunner' ? 'raceRunnerGirl' : 'raceRunner';
-  const CROWD = [...SUPPORTERS, otherRacer];
+  // the other racer runs behind the walker at the back end of the ladder (not in the square crowd)
+  const CROWD = [...SUPPORTERS];
+  const partner = new Runner(
+    models.get(otherRacer, () => runnerPlaceholder(PALETTE.leaf, 7)),
+    library.animations(otherRacer),
+  );
+  partner.root.scale.setScalar(RUNNER);
+  partner.ladder.removeFromParent();
+  partner.carrying = true;
+  partner.t = 0.4; // not in step with the walker
+  const partnerShadow = shadowDisc(0.7);
+  world.root.add(partner.root, partnerShadow);
+  const shared = new Group();
+  const sharedLadder = gameLadder();
+  sharedLadder.position.y = -LADDER_LENGTH / 2;
+  shared.add(sharedLadder);
+  world.root.add(shared);
+  /** Where the walker has been: the partner runs the same moves PAIR_GAP behind. */
+  const trail: Array<{ s: number; lat: number; y: number; pose: string }> = [];
+  let lastS = 0;
+  const pp = new Vector3();
+  const placePartner = (moving: boolean) => {
+    const sp = s - PAIR_GAP;
+    let pl = 0;
+    let py = 0;
+    let pose = 'run';
+    for (let i = trail.length - 1; i >= 0; i--) {
+      if (trail[i].s > sp) continue;
+      const a = trail[i];
+      const b = trail[i + 1];
+      const k = b && b.s > a.s ? (sp - a.s) / (b.s - a.s) : 0;
+      pl = MathUtils.lerp(a.lat, b?.lat ?? a.lat, k);
+      py = MathUtils.lerp(a.y, b?.y ?? a.y, k);
+      pose = a.pose;
+      break;
+    }
+    // before the start line: straight on behind it
+    const u = MathUtils.clamp(sp / world.length, 0, 1);
+    world.path.getPointAt(u, pp);
+    const t = world.path.getTangentAt(u);
+    if (sp < 0) pp.addScaledVector(t, sp);
+    partner.root.position.set(pp.x + t.z * pl, py, pp.z - t.x * pl);
+    partner.root.rotation.y = Math.atan2(-t.x, -t.z);
+    partnerShadow.position.set(pp.x + t.z * pl, 0.13, pp.z - t.x * pl);
+    partnerShadow.scale.setScalar(Math.max(0.5, 1 - py * 0.3));
+    if (runner.pose === 'cheer') partner.pose = 'cheer';
+    else if (!moving) partner.pose = 'idle';
+    else partner.pose = py > 0.05 ? 'jump' : pose === 'slide' ? 'slide' : 'run';
+  };
+  const front = new Vector3();
+  const back = new Vector3();
+  const along = new Vector3();
+  const across = new Vector3();
+  const lift = new Vector3();
+  const basis = new Matrix4();
+  const UP = new Vector3(0, 1, 0);
+  /** On top of the right shoulder, a little out from the neck (the rigged children's upper arm bone). */
+  const shoulder = (kid: Runner, out: Vector3) => {
+    const arm = kid.model.getObjectByName('UpperArm_R') ?? kid.root.getObjectByName('carry');
+    if (arm) {
+      kid.root.worldToLocal(arm.getWorldPosition(out));
+      out.x += 0.05;
+      out.y += 0.09;
+    } else out.set(0.3, 1.1, 0);
+    kid.root.localToWorld(out);
+    return world.root.worldToLocal(out);
+  };
+  /** The ladder rides on its side, its upper rail on both right shoulders (narrow: it sweeps nobody). */
+  const carryLadder = () => {
+    if (runner.root.parent !== world.root) {
+      shared.visible = false;
+      return;
+    }
+    world.root.updateMatrixWorld(true);
+    shoulder(runner, front);
+    shoulder(partner, back);
+    along.subVectors(front, back);
+    const len = along.length() || 1;
+    along.divideScalar(len);
+    across.crossVectors(along, UP).normalize();
+    lift.crossVectors(across, along);
+    // the rails one above the other: the ladder's x (rail to rail) points up
+    basis.makeBasis(lift, along, across.negate());
+    shared.quaternion.setFromRotationMatrix(basis);
+    shared.position.addVectors(front, back).multiplyScalar(0.5).addScaledVector(lift, -LADDER_RAILS / 2);
+    shared.scale.set(RUNNER * 0.6, (len + PAIR_OVERHANG * 2) / LADDER_LENGTH, RUNNER * 0.6);
+  };
   const child = (key: string, i: number) => {
     const kid = new Runner(models.get(key, () => runnerPlaceholder(PALETTE.leaf, i)), []);
     kid.ladder.removeFromParent();
@@ -392,6 +485,13 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   for (const kid of supporters) if (!lively.includes(kid)) kid.update(0.01, 0);
   const tick = clock.onUpdate((dt) => {
     runner.update(dt, speed);
+    const moving = s > lastS + 1e-4;
+    if (moving && (!trail.length || s > trail[trail.length - 1].s + 0.05)) trail.push({ s, lat, y, pose: runner.pose });
+    lastS = s;
+    if (runner.root.parent === world.root) {
+      placePartner(moving);
+      partner.update(dt, moving ? Math.max(speed, WALK * 0.8) : 0);
+    }
     // the children at the start cheer while the walker is near them and stand still once it has run on
     lively.forEach((kid) => {
       const d = Math.hypot(kid.root.position.x - runner.root.position.x, kid.root.position.z - runner.root.position.z);
@@ -399,6 +499,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
       if (d < CHEER_NEAR * 1.5) kid.update(dt, 0);
     });
     carryBasket();
+    carryLadder();
   });
 
   // ---- «Mitlaufen»: on the race the map grows round the walker and turns with it, so the walker
@@ -407,6 +508,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   /** On the race (from «Los!» to the finish): only then may the close view be on. */
   let raceView = false;
   let chased = false;
+  let buttonUp = false;
   /** The close view's state now (eased): zoom, turn, and the map point in the middle of the page. */
   let fz = 1;
   let fr = 0;
@@ -415,6 +517,9 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   const fAxis = new Vector3(0, 1, 0);
   const offFollow = stage.onFrame((dt) => {
     const on = raceView && a11y.follow;
+    // the button goes with the race, also when the close view was never on
+    if (buttonUp && !raceView) ui.viewButton(null);
+    buttonUp = raceView;
     if (on !== chased) {
       chased = on;
       tracker.chase?.(on);
@@ -1006,6 +1111,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   board.visible = false;
   // the walker stands behind the table and looks at the child; the basket is put down beside it
   room.root.add(runner.root);
+  runner.carrying = false; // the ladder stays outside with the other racer
   // between the bowl and the pot, tall enough that the whole upper body shows above the table
   runner.root.position.set(-0.55, 0, -1.05);
   runner.root.rotation.y = Math.PI;
