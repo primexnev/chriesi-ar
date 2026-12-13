@@ -79,7 +79,9 @@ export class JourneyUI {
     const art = document.createElement('span');
     art.className = 'journey-move-art';
     art.setAttribute('aria-hidden', 'true');
-    this.move.append(art, this.moveLabel);
+    const beat = el('span', 'journey-move-beat');
+    beat.setAttribute('aria-hidden', 'true');
+    this.move.append(beat, art, this.moveLabel);
     // pointerdown, not click: the move happens the moment the finger lands
     this.move.addEventListener('pointerdown', (e) => {
       e.preventDefault();
@@ -114,7 +116,8 @@ export class JourneyUI {
     this.move.dataset.kind = kind;
     this.moveLabel.textContent = label;
     this.move.setAttribute('aria-label', label);
-    this.move.classList.remove('is-pressed');
+    this.move.classList.remove('is-pressed', 'is-perfect');
+    this.beat(0, false, false);
     this.move.hidden = false;
     // the button is the gesture: the card above it then only says it in words, no hand
     this.root.classList.add('has-move');
@@ -132,6 +135,24 @@ export class JourneyUI {
       finish();
     };
     return { done, complete: () => this.onMove?.() };
+  }
+
+  /**
+   * The moment to press: a ring closes round the button (`k` 0 … 1) and the button lights up while
+   * it is `now`; afterwards (`late`) it only breathes and waits. The easy mode's card lights up too.
+   */
+  beat(k: number, now: boolean, late: boolean): void {
+    this.move.style.setProperty('--beat', (1 + (1 - k) * 1.15).toFixed(3));
+    this.move.classList.toggle('is-now', now);
+    this.move.classList.toggle('is-waiting', late);
+    this.card.classList.toggle('is-now', now && !!this.hintPress);
+  }
+
+  /** The move was pressed, the ring is done; `perfect`: right on the beat. */
+  beatDone(perfect: boolean): void {
+    this.move.classList.toggle('is-perfect', perfect);
+    this.move.classList.remove('is-waiting');
+    this.card.classList.remove('is-now');
   }
 
   hideMove(): void {
@@ -270,8 +291,10 @@ export class JourneyUI {
     this.help.hidden = true;
   }
 
-  praise(text: string, ms = 1100): void {
+  /** `star`: the golden version, for a move done right on the beat. */
+  praise(text: string, ms = 1100, star = false): void {
     clearTimeout(this.toastTimer);
+    this.toast.classList.toggle('is-star', star);
     this.toast.textContent = text;
     this.toast.classList.add('is-visible');
     this.toastTimer = window.setTimeout(() => this.toast.classList.remove('is-visible'), ms);

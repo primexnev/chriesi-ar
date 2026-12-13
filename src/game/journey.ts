@@ -24,6 +24,8 @@ import {
   PlaneGeometry,
   Quaternion,
   RingGeometry,
+  Shape,
+  ShapeGeometry,
   Mesh,
 } from 'three';
 import { AssetLibrary } from '../core/assets';
@@ -64,7 +66,7 @@ const BASKET_CHERRY = 1.6;
 /** Walking pace (m/s): calm, so the child can follow the walker along the path. */
 const WALK = 4.6;
 /** The walker stops this far (m) before an obstacle and waits for the gesture. */
-const STOP_GAP = 3;
+const STOP_GAP = 2;
 /** How far a lane change takes the child off the middle of the path (metres). */
 const LANE = 1.25;
 /** After this long without the gesture, the «Weiter» button appears. */
@@ -131,13 +133,22 @@ const FOLLOW_AHEAD = 6;
 const NEAR_SHARE = 0.1;
 const MOVE_NAME: Record<Learn, string> = { up: 'Springen', down: 'Ducken', side: 'Ausweichen' };
 /** How far before the stop (metres) the move's button comes up: the walker is close by then, the
- *  obstacle right ahead (≈ 1 s at WALK, then the walker waits at the stop), never far off. */
-const SEE = 5;
+ *  obstacle right ahead (≈ 1.5 s at WALK, then the walker waits at the stop), never far off. */
+const SEE = 7;
 /** After a move the walker runs on at least this far (metres) before the next button comes up,
- *  so two obstacles close together are not asked for in the same breath. */
-const AFTER_MOVE = 2;
+ *  so the walker is running again, and still has some way to run while the next ring closes. */
+const AFTER_MOVE = 0.4;
 /** The walker slows to this share of WALK while a new move is explained, so there is time to read. */
 const TEACH_PACE = 0.55;
+/** The beat: a ring closes on the obstacle (and round the button) and is closed as the walker gets
+ *  there. A press this close to that moment (s, before or after) is «Perfekt!»; any other press
+ *  does the move just as well. The easy mode has a wider window. */
+const BEAT_WINDOW = 0.4;
+const BEAT_WINDOW_EASY = 0.75;
+/** A ring never closes faster than this (s), also when the next obstacle is close. */
+const BEAT_MIN = 1.4;
+const BEAT_GOLD = 0xf2b134;
+const BEAT_NOW = 0xffe27a;
 
 /** Children beside the path, cheering when the walker comes by (one model each, taken in turn). */
 const SUPPORTERS = ['supporterBoy1', 'supporterGirl1', 'supporterBoy2'] as const;
@@ -556,11 +567,11 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   /** Raised once the child has done the next move early: the walker hurries to the obstacle. */
   let hurry = 1;
   /** `halt`: stand still there; otherwise the walker keeps its speed into the next stretch. */
-  const walkTo = (to: number, pace = WALK, halt = true) =>
+  const walkTo = (to: number, pace: number | (() => number) = WALK, halt = true) =>
     new Promise<void>((resolve) => {
       runner.pose = 'run';
       const off = clock.onUpdate((dt) => {
-        const want = pace * hurry;
+        const want = (typeof pace === 'number' ? pace : pace()) * hurry;
         speed = speed < want ? Math.min(want, speed + dt * 6 * hurry) : Math.max(want, speed - dt * 5);
         s = Math.min(to, s + speed * dt);
         place();
@@ -602,8 +613,52 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   let ringSize = 1;
   const offRing = clock.onUpdate((_dt, t) => {
     if (!ring.visible) return;
-    ring.scale.setScalar(ringSize * (a11y.calm ? 1 : 1 + Math.sin(t * 6) * 0.12));
+    // still while the beat's ring closes on it
+    ring.scale.setScalar(ringSize * (a11y.calm || beat ? 1 : 1 + Math.sin(t * 6) * 0.12));
   });
+
+  // ---- the beat: when to press a move
+  let beat: { from: number; to: number } | null = null;
+  /** The move asked last was pressed right on the beat, and how many of those came in a row. */
+  let perfect = false;
+  let streak = 0;
+  const closing = new Mesh(new TorusGeometry(1.6, 0.17, 4, 32), new MeshBasicMaterial({ color: BEAT_GOLD }));
+  closing.rotation.x = -Math.PI / 2;
+  const glow = new Mesh(
+    new CircleGeometry(1.6, 32),
+    new MeshBasicMaterial({ color: BEAT_NOW, transparent: true, opacity: 0.6, depthWrite: false }),
+  );
+  glow.position.z = -0.02;
+  closing.add(glow);
+  closing.visible = false;
+  world.root.add(closing);
+  const beatWindow = () => (a11y.easyTap ? BEAT_WINDOW_EASY : BEAT_WINDOW);
+  const offBeat = clock.onUpdate((_dt, t) => {
+    closing.visible = !!beat && ring.visible;
+    if (!beat) return;
+    const k = MathUtils.clamp((t - beat.from) / (beat.to - beat.from), 0, 1);
+    const now = Math.abs(t - beat.to) <= beatWindow();
+    const late = t - beat.to > beatWindow();
+    ui.beat(k, now, late);
+    closing.position.copy(ring.position);
+    // calm: no closing ring, only the light at the right moment
+    if (late || (a11y.calm && !now)) closing.visible = false;
+    closing.scale.setScalar(a11y.calm ? 1 : 1 + (1 - k) * 1.6);
+    (closing.material as MeshBasicMaterial).color.setHex(now ? BEAT_NOW : BEAT_GOLD);
+    glow.visible = now;
+  });
+  /** The move has been pressed: on the beat, or just done. */
+  const judge = () => {
+    if (!beat) return;
+    perfect = Math.abs(clock.time - beat.to) <= beatWindow();
+    beat = null;
+    closing.visible = false;
+    ui.beatDone(perfect);
+    streak = perfect ? streak + 1 : 0;
+    if (!perfect) return;
+    ui.praise(streak > 1 ? `${streak}× Perfekt!` : 'Perfekt!', 1300, true);
+    sfx.sparkle(streak);
+  };
 
   /** In the kitchen the ring lies around the thing on the table, not on the ground. */
   let ringOnTable = false;
@@ -711,7 +766,9 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
       missHook = showHint;
       void (arrived ?? Promise.resolve()).then(() => clock.wait(ARRIVE_HINT_MS)).then(showHint);
     } else showHint();
-    if (opts.autoplay) void clock.wait(700).then(() => !settled && exp.complete());
+    // the review pilot presses the moves on the beat
+    const pilotMs = beat ? Math.max(0, beat.to - clock.time) * 1000 : 700;
+    if (opts.autoplay) void clock.wait(pilotMs).then(() => !settled && exp.complete());
     const result = await exp.done;
     buzz();
     settled = true;
@@ -763,6 +820,14 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   const praise = (text = 'Super!') => {
     ui.praise(text);
     sfx.pop(3);
+  };
+  /** The end of a move: stars over the walker if it was on the beat (already praised), else a word. */
+  const moveDone = (text?: string) => {
+    if (!perfect) praise(text);
+  };
+  /** Stars fly up from the walker in the middle of a move done on the beat. */
+  const stars = (ms: number) => {
+    if (perfect && !a11y.calm) void clock.wait(ms).then(() => starBurst(world.root, runner.root.position, clock));
   };
 
   // ---- obstacles stand across the path; their local x runs across it
@@ -890,8 +955,9 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
     },
     act: async (stop) => {
       sfx.whoosh();
+      stars(450);
       await dodge(stop, 1);
-      praise();
+      moveDone();
     },
   });
 
@@ -902,14 +968,16 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
     act: async (stop) => {
       sfx.whoosh();
       runner.pose = 'jump';
+      stars(350);
+      const high = perfect ? 2.5 : 1.6; // on the beat the walker flies higher
       await clock.tween(900, (k) => {
         s = stop + k * (STOP_GAP * 2);
-        y = Math.sin(k * Math.PI) * 1.6;
+        y = Math.sin(k * Math.PI) * high;
         place();
       });
       y = 0;
       place();
-      praise('Hopp!');
+      moveDone('Hopp!');
     },
   });
   const duck = (garland: Object3D): Omit<Move, 'at'> => ({
@@ -919,12 +987,13 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
     act: async (stop) => {
       sfx.whoosh();
       runner.pose = 'slide';
+      stars(400);
       await clock.tween(1000, (k) => {
         s = stop + k * (STOP_GAP * 2);
         place();
       });
       runner.pose = 'idle';
-      praise();
+      moveDone();
     },
   });
 
@@ -947,8 +1016,9 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
       },
       act: async (stop) => {
         sfx.whoosh();
+        stars(450);
         await dodge(stop, crateSide);
-        praise();
+        moveDone();
       },
     },
     { at: logS, ...jump(log1) },
@@ -1080,10 +1150,16 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
     const teach = !learned.has(step.move);
     let arrive = () => {};
     arrived = new Promise<void>((r) => (arrive = r));
+    // the ring closes just as the walker gets to the obstacle; if that is close by, it walks slower
+    const way = stop - s;
+    const secs = Math.max(BEAT_MIN, way / (teach || a11y.easyTap ? WALK * TEACH_PACE : WALK));
+    beat = { from: clock.time, to: clock.time + secs };
+    const onBeat = () => (beat ? MathUtils.clamp((stop - s) / Math.max(0.1, beat.to - clock.time), 0.6, WALK * 1.2) : WALK);
     const asked = step.ask().then(() => {
+      judge();
       hurry = 2.2;
     });
-    await Promise.all([asked, walkTo(stop, teach ? WALK * TEACH_PACE : WALK).then(arrive)]);
+    await Promise.all([asked, walkTo(stop, onBeat).then(arrive)]);
     arrived = null;
     hurry = 1;
     await step.act(stop);
@@ -1229,6 +1305,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   tick();
   offRoom();
   offRing();
+  offBeat();
   offRods();
   offFrame();
   offPeaks();
@@ -1710,6 +1787,56 @@ function ringBell(world: JourneyWorld, at: Vector3, clock: StoryClock): () => vo
     });
     geo.dispose();
   };
+}
+
+/** A handful of golden stars flying up and out from `at`, gone after a second. */
+function starBurst(parent: Object3D, at: Vector3, clock: StoryClock): void {
+  const N = 16;
+  const shape = new Shape();
+  for (let i = 0; i < 10; i++) {
+    const r = i % 2 ? 0.42 : 1;
+    const a = (i / 10) * Math.PI * 2 + Math.PI / 2;
+    if (i) shape.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+    else shape.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+  }
+  const geo = new ShapeGeometry(shape);
+  const material = new MeshBasicMaterial({ side: DoubleSide });
+  const meshes = new InstancedMesh(geo, material, N);
+  meshes.frustumCulled = false;
+  const from = at.clone().setY(at.y + 1.2);
+  const bits = Array.from({ length: N }, (_, i) => {
+    const a = (i / N) * Math.PI * 2 + Math.random() * 0.3;
+    const out = 2.6 + Math.random() * 1.8;
+    meshes.setColorAt(i, new Color(i % 3 ? 0xffd66b : 0xffffff));
+    return { v: new Vector3(Math.cos(a) * out, 3.5 + Math.random() * 3, Math.sin(a) * out), size: (0.28 + Math.random() * 0.2) * (a11y.follow ? 0.6 : 1), turn: Math.random() * 6 };
+  });
+  const m = new Matrix4();
+  const p = new Vector3();
+  const q = new Quaternion();
+  const e = new Euler();
+  const size = new Vector3();
+  const start = clock.time;
+  const LIFE = 1.1;
+  const draw = (age: number) => {
+    bits.forEach((b, i) => {
+      p.copy(from).addScaledVector(b.v, age);
+      p.y -= 3.6 * age * age;
+      q.setFromEuler(e.set(-0.9, 0, b.turn + age * 4));
+      meshes.setMatrixAt(i, m.compose(p, q, size.setScalar(b.size * Math.min(1, age * 10) * (1 - (age / LIFE) ** 3))));
+    });
+    meshes.instanceMatrix.needsUpdate = true;
+  };
+  draw(0);
+  parent.add(meshes);
+  const off = clock.onUpdate((_dt, t) => {
+    const age = t - start;
+    if (age < LIFE) return draw(age);
+    off();
+    meshes.removeFromParent();
+    meshes.dispose();
+    geo.dispose();
+    material.dispose();
+  });
 }
 
 function confetti(parent: Object3D, at: Vector3, clock: { onUpdate(fn: (dt: number) => void): () => void }): () => void {

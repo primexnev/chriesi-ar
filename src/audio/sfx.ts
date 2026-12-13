@@ -144,6 +144,15 @@ export class Sfx {
     this.tone(high ? 880 : 520, high ? 880 : 520, high ? 0.45 : 0.18, 0.28, 'square');
   }
 
+  /** A move done right on the beat: a quick bright run upwards, higher with every one in a row. */
+  sparkle(step = 0): void {
+    const base = 660 * 2 ** (Math.min(step, 6) / 12);
+    [0, 4, 7, 12].forEach((semi, i) => {
+      const f = base * 2 ** (semi / 12);
+      this.tone(f, f, 0.22, 0.16, 'triangle', i * 0.055);
+    });
+  }
+
   /** Soft click for a wrong or empty press. */
   miss(): void {
     this.tone(260, 180, 0.12, 0.15, 'triangle');
