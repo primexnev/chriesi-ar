@@ -2,9 +2,9 @@
  * The journey's screen layer, kept small on purpose: one hint card at the bottom that shows
  * the gesture with a moving hand and says it in words, a progress ring for hold / rub /
  * circle, praise in the middle, and one big «Weiter» button when a child needs help.
- * The moves on the way (jump, duck, step aside) are one big round button each: a little
- * figure inside it shows the move, the child presses it. No swipe on the scene, so a finger
- * that moves the AR view can never be taken for a move by mistake.
+ * The moves on the way (jump, duck, step aside) show in one big round badge: the child's own
+ * walker inside it does the move, an arrow says which way to stroke. With «Hindernisse antippen»
+ * the badge is a button and a tap anywhere does the move.
  */
 export type HintKind = 'tap' | 'up' | 'down' | 'left' | 'right' | 'side' | 'hold' | 'rub' | 'circle' | 'scoop';
 export type MoveKind = 'up' | 'down' | 'side';
@@ -16,6 +16,9 @@ const MOVE_ART: Record<MoveKind, string> = {
   down: `<path class="rope" d="M4 22 Q32 34 60 22"/><path class="flag" d="M14 26 l4 8 l4-6z M28 29 l4 8 l4-7.5z M42 28 l4 8 l4-7z"/>`,
   side: `<rect class="obst box" x="22" y="32" width="20" height="20" rx="2"/><path class="slat" d="M22 42h20 M32 32v20"/>`,
 };
+/** Pictures of the child's own walker doing each move (set once the walker is chosen). */
+export type MovePortraits = Partial<Record<MoveKind, string>>;
+const ARROW: Record<string, string> = { up: '↑', down: '↓', left: '←', right: '→', both: '↔' };
 const FIGURE = `<g class="fig"><circle class="head" cx="0" cy="-20" r="5.5"/><rect class="body" x="-4.5" y="-14.5" width="9" height="11" rx="4"/><path class="legs" d="M-2.5 -4 L-4 0 M2.5 -4 L4 0"/></g>`;
 
 /** A jar of Konfi for the finish card. 24 × 24. */
@@ -39,9 +42,13 @@ export class JourneyUI {
   private readonly help = el('button', 'journey-help', 'Weiter') as HTMLButtonElement;
   private readonly move = el('button', 'journey-move') as HTMLButtonElement;
   private readonly moveLabel = el('span', 'journey-move-label');
+  private readonly arrow = el('span', 'journey-move-arrow');
   private onMove: (() => void) | null = null;
+  /** The chosen walker in each move, drawn in the badge instead of the little stick figure. */
+  portraits: MovePortraits = {};
   private readonly toast = el('div', 'journey-toast');
   private readonly count = el('div', 'journey-count');
+  private readonly lapChip = el('div', 'journey-lap');
   private readonly view = el('button', 'journey-view') as HTMLButtonElement;
   private onView: (() => void) | null = null;
   private onHelp: (() => void) | null = null;
@@ -81,7 +88,8 @@ export class JourneyUI {
     art.setAttribute('aria-hidden', 'true');
     const beat = el('span', 'journey-move-beat');
     beat.setAttribute('aria-hidden', 'true');
-    this.move.append(beat, art, this.moveLabel);
+    this.arrow.setAttribute('aria-hidden', 'true');
+    this.move.append(beat, art, this.arrow, this.moveLabel);
     // pointerdown, not click: the move happens the moment the finger lands
     this.move.addEventListener('pointerdown', (e) => {
       e.preventDefault();
@@ -95,6 +103,8 @@ export class JourneyUI {
     window.addEventListener('keydown', this.moveKey);
     this.count.setAttribute('aria-live', 'assertive');
     this.count.hidden = true;
+    this.lapChip.hidden = true;
+    this.lapChip.setAttribute('aria-live', 'polite');
     this.view.type = 'button';
     this.view.hidden = true;
     this.view.addEventListener('pointerdown', (e) => e.stopPropagation());
@@ -102,7 +112,7 @@ export class JourneyUI {
       e.stopPropagation();
       this.onView?.();
     });
-    this.root.append(this.card, this.move, this.help, this.toast, this.count, this.view);
+    this.root.append(this.card, this.move, this.help, this.toast, this.count, this.view, this.lapChip);
     parent.appendChild(this.root);
   }
 
@@ -110,9 +120,24 @@ export class JourneyUI {
    * Shows the button for a move; resolves when the child presses it (or `complete` is called by
    * help or the review pilot). Space, Enter and the arrow keys press it too.
    */
-  moveButton(kind: MoveKind, label: string): { done: Promise<void>; complete(): void } {
+  moveButton(kind: MoveKind, label: string, opts: { press?: boolean; arrow?: keyof typeof ARROW; flip?: boolean } = {}): { done: Promise<void>; complete(): void } {
     const art = this.move.querySelector('.journey-move-art')!;
-    art.innerHTML = `<svg viewBox="0 0 64 64"><line class="ground" x1="2" y1="52.5" x2="62" y2="52.5"/>${MOVE_ART[kind]}<g transform="translate(32 52) scale(1.3)">${FIGURE}</g></svg>`;
+    const pic = this.portraits[kind];
+    const fig = pic
+      ? `<g class="fig"><image href="${pic}" x="-24" y="-50" width="48" height="51"${opts.flip ? ' transform="scale(-1 1)"' : ''}/></g>`
+      : FIGURE;
+    art.innerHTML = `<svg viewBox="0 0 64 64"><line class="ground" x1="2" y1="52.5" x2="62" y2="52.5"/>${MOVE_ART[kind]}<g transform="translate(32 52) scale(${pic ? 1 : 1.3})">${fig}</g></svg>`;
+    this.move.classList.toggle('is-flip', !!opts.flip);
+    this.move.classList.toggle('has-pic', !!pic);
+    // a badge to stroke towards (it lets the stroke through), or a button to press
+    const press = opts.press ?? true;
+    this.move.classList.toggle('is-guide', !press);
+    this.move.tabIndex = press ? 0 : -1;
+    this.arrow.textContent = opts.arrow ? ARROW[opts.arrow] : '';
+    this.arrow.hidden = !opts.arrow;
+    const [nx, ny] = ({ up: [0, -7], down: [0, 7], left: [-7, 0], right: [7, 0] } as Record<string, number[]>)[opts.arrow ?? ''] ?? [0, 0];
+    this.arrow.style.setProperty('--nx', `${nx}px`);
+    this.arrow.style.setProperty('--ny', `${ny}px`);
     this.move.dataset.kind = kind;
     this.moveLabel.textContent = label;
     this.move.setAttribute('aria-label', label);
@@ -162,11 +187,12 @@ export class JourneyUI {
   }
 
   private pressMove(): void {
+    if (this.move.classList.contains('is-guide')) return;
     this.onMove?.();
   }
 
   private readonly moveKey = (e: KeyboardEvent) => {
-    if (!this.onMove || document.querySelector('dialog[open]')) return;
+    if (!this.onMove || this.move.classList.contains('is-guide') || document.querySelector('dialog[open]')) return;
     if ([' ', 'Enter', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
       e.preventDefault();
       this.pressMove();
@@ -199,6 +225,12 @@ export class JourneyUI {
       },
       remove: () => b.remove(),
     };
+  }
+
+  /** The lap of the race at the top right («Übungsrunde», «Runde 2 / 3»); `null` hides it. */
+  lap(text: string | null): void {
+    this.lapChip.hidden = text === null;
+    if (text !== null) this.lapChip.textContent = text;
   }
 
   /** The start of the race: one big number in the middle of the screen (`null` hides it). */

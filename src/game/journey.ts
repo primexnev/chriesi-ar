@@ -33,12 +33,13 @@ import { StoryClock, easeOut } from '../core/clock';
 import { modelUrls, Models } from '../scenes/shared/models';
 import { PALETTE } from '../scenes/shared/palette';
 import { basket, mat, mesh } from '../scenes/shared/placeholders';
-import { GestureInput, type SwipeDir, type Want } from './gestures';
+import { GestureInput, type Expectation, type SwipeDir, type Want } from './gestures';
 import type { GameOptions } from './index';
 import { buildJourneyWorld, MAP_HALF_W, shadowDisc, tapRing, villager, type JourneyWorld } from './journey-world';
 import { JourneyUI, type HintKind } from './journey-ui';
 import { fishingRod } from './journey-angler';
 import { gameModelUrls } from './models';
+import { movePortraits } from './move-portraits';
 import { gameLadder, LADDER_LENGTH, Runner, runnerPlaceholder } from './runner';
 
 /*
@@ -71,13 +72,12 @@ const STOP_GAP = 2;
 const LANE = 1.25;
 /** After this long without the gesture, the «Weiter» button appears. */
 const HELP_AFTER_MS = 9000;
-/** A move the child already knows: its hint shows only after this long without the gesture. */
-/** A move the child knows: its hint comes only if the walker has stood at the obstacle this long. */
-const ARRIVE_HINT_MS = 600;
 /** Practice obstacles (metres along the path): a second garland and log, between the cheering children. */
 /** The second log comes 11 m or more before the last garland, so each gets its button in time. */
 const PRACTICE = { garland: 56, log: 80 };
 const CHERRIES = 5;
+/** Laps of the race: a practice lap, a second, and the last with the cherry picking. */
+const LAPS = (import.meta.env.DEV && Number(new URLSearchParams(location.search).get('laps'))) || 3; // ?laps=1 in dev: straight to the kitchen
 /** Spoken lines of the harvest (script paper, «Harvest game»): files in public/assets/audio/narration. */
 const VOICE_LINES = ['SC3_C01', 'SC3_O01', 'R01', 'R02', 'R03', 'R04', 'R05', 'R06', 'SC3_C02'] as const;
 type VoiceId = (typeof VOICE_LINES)[number];
@@ -331,6 +331,8 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
     library.animations(runnerKey),
   );
   runner.root.scale.setScalar(RUNNER);
+  // the move badge shows this walker doing each move
+  ui.portraits = movePortraits(() => models.get(runnerKey, () => runnerPlaceholder(PALETTE.cherry, 0)), library.animations(runnerKey));
   // no ladder of its own (on one shoulder it swept through the people beside the path): the walker and
   // the other racer carry one ladder together, in line along the path, as in the real Chriesisturm;
   // the basket hangs from the free (left) hand
@@ -632,7 +634,9 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   closing.add(glow);
   closing.visible = false;
   world.root.add(closing);
-  const beatWindow = () => (a11y.easyTap ? BEAT_WINDOW_EASY : BEAT_WINDOW);
+  /** The first lap is practice: slower, and a wider moment for «Perfekt!». */
+  let practice = false;
+  const beatWindow = () => (a11y.easyTap || practice ? BEAT_WINDOW_EASY : BEAT_WINDOW);
   const offBeat = clock.onUpdate((_dt, t) => {
     closing.visible = !!beat && ring.visible;
     if (!beat) return;
@@ -660,13 +664,49 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
     sfx.sparkle(streak);
   };
 
+  /** An obstacle's own x (across the path, the way a side step goes) on the screen now, in px
+   *  (y down); null without a camera. */
+  const sideOnScreen = (obj: Object3D): { x: number; y: number } | null => {
+    const cam = stage.tracker?.camera;
+    if (!cam) return null;
+    const rect = tracker.inputElement.getBoundingClientRect();
+    obj.updateWorldMatrix(true, false);
+    const a = obj.getWorldPosition(new Vector3());
+    const b = new Vector3(1, 0, 0).applyQuaternion(obj.getWorldQuaternion(new Quaternion())).add(a);
+    a.project(cam);
+    b.project(cam);
+    const x = ((b.x - a.x) * rect.width) / 2;
+    const y = (-(b.y - a.y) * rect.height) / 2;
+    const len = Math.hypot(x, y);
+    return len > 1e-6 ? { x: x / len, y: y / len } : null;
+  };
+  /** The side step past `obj`: a stroke to the left or right → +1 / −1 along its x, by the side
+   *  of it that lies that way on the screen (0 for an up / down stroke: those are jump and duck);
+   *  `only`: the one free side. Where the path runs up the screen either stroke goes past. */
+  const acrossOf = (obj: Object3D, only?: 1 | -1) =>
+    Object.assign(
+      (dx: number, dy: number) => {
+        if (Math.abs(dx) < Math.abs(dy)) return 0;
+        const d = sideOnScreen(obj);
+        const clear = d && Math.abs(d.x) >= 0.25;
+        const side = clear ? (dx * d!.x > 0 ? 1 : -1) : dx > 0 ? 1 : -1;
+        if (!only) return side;
+        return !clear || side === only ? only : 0;
+      },
+      { obj, only },
+    );
+  /** The arrow on the move badge for a side step: left or right, to the free side (`both`: either). */
+  const sideArrow = (across: ReturnType<typeof acrossOf>): 'left' | 'right' | 'both' => {
+    const d = sideOnScreen(across.obj);
+    if (!across.only || !d || Math.abs(d.x) < 0.25) return 'both';
+    return d.x * across.only > 0 ? 'right' : 'left';
+  };
+
   /** In the kitchen the ring lies around the thing on the table, not on the ground. */
   let ringOnTable = false;
   /** On the race path (not in the kitchen), and the moves the child has already done there. */
   let racing = true;
   const learned = new Set<Learn>();
-  /** The race loop's word that the walker has reached the obstacle now asked for. */
-  let arrived: Promise<void> | null = null;
   /**
    * Asks for one gesture. On the race a move is taught the first time it comes (`teach`: a
    * longer line under a «Neu» badge, at once); after that the obstacle and its ring say what to
@@ -679,71 +719,60 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
     ringAt?: Object3D,
     size = 1,
     onHelp?: () => void,
-    teachText?: string,
   ): Promise<SwipeDir | Want['kind']> => {
     // «Nur tippen»: the hint card itself is the button, tapped once for every gesture
     const easy = a11y.easyTap && want.kind !== 'swipe';
     const kind: HintKind = want.kind === 'swipe' || easy ? 'tap' : want.kind;
     if (easy) text = easyText(text);
     const press = () => exp.complete();
+    const move: Learn | null =
+      racing && want.kind === 'swipe' ? (want.across || want.dir === 'left' || want.dir === 'right' || want.dir === 'side' ? 'side' : want.dir) : null;
+    // the obstacles: a stroke the way of the move, or (setting, easy mode) one tap anywhere
+    const tapMove = want.kind === 'swipe' && (a11y.easyTap || a11y.tapMoves);
     // a child who is stuck on a gesture in the scene is offered taps instead, right there
     misses = 0;
     const offer = async () => {
-      if (easyOffered || a11y.easyTap || opts.autoplay || want.kind === 'swipe') return;
+      if (easyOffered || a11y.easyTap || opts.autoplay || tapMove) return;
       easyOffered = true;
       if ((await ui.offerEasy()) !== 'yes') return;
       setA11y('easyTap', true);
-      // from here on the card is the button
-      if (!settled) {
-        ui.hideHelp();
-        ui.hint('tap', easyText(text), undefined, press);
-      }
+      if (settled) return;
+      // from here on the card (the badge on the way) is the button; a move asked now just goes
+      if (want.kind === 'swipe') return exp.complete();
+      ui.hideHelp();
+      ui.hint('tap', easyText(text), undefined, press);
     };
     struggle = () => void offer();
-    const move: Learn | null =
-      racing && want.kind === 'swipe' ? (want.across || want.dir === 'left' || want.dir === 'right' || want.dir === 'side' ? 'side' : want.dir) : null;
-    const teach = move !== null && !learned.has(move);
-    // the easy mode: the obstacles too are passed with the one big card button, which says what happens
-    const easyMove = a11y.easyTap && want.kind === 'swipe';
-    const moveText = () => {
-      const src = teachText ?? text;
-      const head = src.includes(':') ? `${src.slice(0, src.indexOf(':'))}!` : /^Drück/.test(src) ? '' : `${src.split('!')[0]}!`;
-      return `${head ? `${head} ` : ''}Tippe hier zum ${MOVE_NAME[move ?? 'side']}!`;
-    };
     let settled = false;
     let shown = false;
-    // the moves on the way are a button with the move in it, not a swipe on the scene
-    const exp =
-      want.kind === 'swipe' && easyMove
-        ? (() => {
-            let finish = () => {};
-            let open = true;
-            const done = new Promise<void>((resolve) => (finish = resolve));
-            return {
-              done: done.then(() => (want.dir === 'side' ? 'right' : want.dir) as SwipeDir),
-              complete: () => {
-                if (open) {
-                  open = false;
-                  finish();
-                }
-              },
-              cancel: () => (open = false),
-            };
-          })()
-        : want.kind === 'swipe'
-        ? (() => {
-            const b = ui.moveButton(move ?? 'side', MOVE_NAME[move ?? 'side']);
-            return { done: b.done.then(() => (want.dir === 'side' ? 'right' : want.dir) as SwipeDir), complete: b.complete, cancel: () => ui.hideMove() };
-          })()
-        : gestures.expect(want);
+    const moveExp = (w: Extract<Want, { kind: 'swipe' }>, m: Learn): Expectation => {
+      const result = (w.dir === 'side' ? 'right' : w.dir) as SwipeDir;
+      if (tapMove) {
+        const b = ui.moveButton(m, MOVE_NAME[m], { press: true });
+        const g = gestures.expect({ kind: 'tap' });
+        const done = Promise.race([b.done, g.done]).then(() => {
+          g.cancel();
+          b.complete();
+          return result;
+        });
+        return { done, complete: b.complete, cancel: () => (g.cancel(), ui.hideMove()) };
+      }
+      // the badge only shows the move and the way to stroke; the stroke goes on the scene, which
+      // holds still meanwhile (in the close view one finger would turn it)
+      const arrow = m === 'up' ? 'up' : m === 'down' ? 'down' : w.across && 'obj' in w.across ? sideArrow(w.across as ReturnType<typeof acrossOf>) : 'both';
+      const b = ui.moveButton(m, MOVE_NAME[m], { press: false, arrow, flip: arrow === 'left' });
+      tracker.lockView?.(true);
+      const g = gestures.expect(w);
+      return { done: g.done.then((r) => (b.complete(), r)), complete: g.complete, cancel: () => (g.cancel(), ui.hideMove()) };
+    };
+    const exp = want.kind === 'swipe' ? moveExp(want, move ?? 'side') : gestures.expect(want);
     const showHint = () => {
       if (settled || shown) return;
       shown = true;
-      if (easyMove) ui.hint('tap', moveText(), undefined, press);
-      else ui.hint(kind, teach && teachText ? teachText : text, teach && move ? `Neu: ${MOVE_NAME[move]}` : undefined, easy ? press : undefined);
+      ui.hint(kind, text, undefined, easy ? press : undefined);
       void clock.wait(HELP_AFTER_MS).then(() => {
-        // a move button needs no «Weiter», nor does a card that is a button itself
-        if (settled || want.kind === 'swipe' || a11y.easyTap) return;
+        // a card that is a button itself needs no «Weiter»
+        if (settled || a11y.easyTap) return;
         ui.showHelp(() => exp.complete());
         void offer();
         onHelp?.(); // the help line is said again when the child seems stuck
@@ -758,13 +787,13 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
       ring.visible = true;
     }
     if (want.kind === 'swipe') {
-      // the button says it all; a new move also gets its line under a «Neu» badge at once, a
-      // known one a short line only if the walker has to wait at the obstacle
-      if (teach || easyMove) showHint();
-      else void (arrived ?? Promise.resolve()).then(() => clock.wait(ARRIVE_HINT_MS * 3)).then(showHint);
-    } else if (move !== null && !teach) {
-      missHook = showHint;
-      void (arrived ?? Promise.resolve()).then(() => clock.wait(ARRIVE_HINT_MS)).then(showHint);
+      // no card on the way: the badge with the child's own walker and its arrow says it all; a
+      // child who does nothing for a long while gets «Weiter»
+      void clock.wait(HELP_AFTER_MS).then(() => {
+        if (settled) return;
+        ui.showHelp(() => exp.complete());
+        void offer();
+      });
     } else showHint();
     // the review pilot presses the moves on the beat
     const pilotMs = beat ? Math.max(0, beat.to - clock.time) * 1000 : 700;
@@ -772,6 +801,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
     const result = await exp.done;
     buzz();
     settled = true;
+    if (want.kind === 'swipe') tracker.lockView?.(!(raceView && a11y.follow));
     missHook = null;
     struggle = null;
     if (move) learned.add(move);
@@ -951,7 +981,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   const freeSide = (obj: Object3D, what: string): Omit<Move, 'at'> => ({
     move: 'side',
     ask: async () => {
-      await ask({ kind: 'swipe', dir: 'side' }, `${what}! Weich aus!`, obj);
+      await ask({ kind: 'swipe', dir: 'side', across: acrossOf(obj, 1) }, `${what}! Weich aus!`, obj);
     },
     act: async (stop) => {
       sfx.whoosh();
@@ -964,7 +994,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   const jump = (log: Object3D): Omit<Move, 'at'> => ({
     move: 'up',
     ask: async () =>
-      void (await ask({ kind: 'swipe', dir: 'up' }, 'Drück auf «Springen»!', log, 1, undefined, 'Ein Baumstamm! Spring drüber!')),
+      void (await ask({ kind: 'swipe', dir: 'up' }, 'Drück auf «Springen»!', log)),
     act: async (stop) => {
       sfx.whoosh();
       runner.pose = 'jump';
@@ -983,7 +1013,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   const duck = (garland: Object3D): Omit<Move, 'at'> => ({
     move: 'down',
     ask: async () =>
-      void (await ask({ kind: 'swipe', dir: 'down' }, 'Drück auf «Ducken»!', garland, 1, undefined, 'Eine Girlande! Duck dich!')),
+      void (await ask({ kind: 'swipe', dir: 'down' }, 'Drück auf «Ducken»!', garland)),
     act: async (stop) => {
       sfx.whoosh();
       runner.pose = 'slide';
@@ -1005,19 +1035,13 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
       at: crateS,
       move: 'side',
       ask: async () => {
-        await ask(
-          { kind: 'swipe', dir: 'side' },
-          'Drück auf «Ausweichen»!',
-          crate,
-          1,
-          undefined,
-          'Eine Kiste! Lauf drum herum!',
-        );
+        await ask({ kind: 'swipe', dir: 'side', across: acrossOf(crate) }, 'Eine Kiste! Lauf drum herum!', crate);
       },
       act: async (stop) => {
         sfx.whoosh();
         stars(450);
-        await dodge(stop, crateSide);
+        // round the side the child stroked to (a tap: the right one)
+        await dodge(stop, gestures.lastSide ?? crateSide);
         moveDone();
       },
     },
@@ -1136,34 +1160,66 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   raceView = true;
   ui.viewButton(a11y.follow, () => setA11y('follow', !a11y.follow));
   steps.sort((a, b) => a.at - b.at);
-  for (const step of steps) {
-    const stop = Math.max(s, step.at - STOP_GAP);
-    if ('run' in step) {
-      await walkTo(stop);
-      await step.run(stop);
-      continue;
+  // three laps: the first is the practice lap (slower, a wider moment for «Perfekt!»), the
+  // cherries are picked only on the last one
+  for (let lap = 0; lap < LAPS; lap++) {
+    practice = lap === 0;
+    const last = lap === LAPS - 1;
+    ui.lap(practice ? 'Übungsrunde' : `Runde ${lap + 1} / ${LAPS}`);
+    if (lap > 0) {
+      ui.praise(last ? 'Letzte Runde! Jetzt Chriesi pflücken!' : `Runde ${lap + 1}!`, 1800);
+      sfx.beep(true);
+    } else void clock.wait(900).then(() => ui.praise('Übungsrunde!', 1500));
+    for (const step of steps) {
+      if ('run' in step && !last) continue; // the tree waits for the last lap
+      const stop = Math.max(s, step.at - STOP_GAP);
+      if ('run' in step) {
+        await walkTo(stop);
+        await step.run(stop);
+        continue;
+      }
+      // the move's badge comes up once the walker is close to the obstacle, so a quick child does
+      // it at once and the walker hurries on
+      await walkTo(Math.min(stop, Math.max(s + AFTER_MOVE, stop - SEE)), WALK, false);
+      // the ring closes just as the walker gets to the obstacle; if that is close by, it walks slower
+      const way = stop - s;
+      const secs = Math.max(BEAT_MIN, way / (practice || a11y.easyTap ? WALK * TEACH_PACE : WALK));
+      beat = { from: clock.time, to: clock.time + secs };
+      const onBeat = () => (beat ? MathUtils.clamp((stop - s) / Math.max(0.1, beat.to - clock.time), 0.6, WALK * 1.2) : WALK);
+      const asked = step.ask().then(() => {
+        judge();
+        hurry = 2.2;
+      });
+      await Promise.all([asked, walkTo(stop, onBeat)]);
+      hurry = 1;
+      await step.act(stop);
     }
-    // the move's button comes up once the walker is close to the obstacle, so a quick child does
-    // it at once and the walker hurries on; a new move is explained right then, the walker slowing so
-    // there is time to read; a known one gets its hint only if the walker has to wait at it
-    await walkTo(Math.min(stop, Math.max(s + AFTER_MOVE, stop - SEE)), WALK, false);
-    const teach = !learned.has(step.move);
-    let arrive = () => {};
-    arrived = new Promise<void>((r) => (arrive = r));
-    // the ring closes just as the walker gets to the obstacle; if that is close by, it walks slower
-    const way = stop - s;
-    const secs = Math.max(BEAT_MIN, way / (teach || a11y.easyTap ? WALK * TEACH_PACE : WALK));
-    beat = { from: clock.time, to: clock.time + secs };
-    const onBeat = () => (beat ? MathUtils.clamp((stop - s) / Math.max(0.1, beat.to - clock.time), 0.6, WALK * 1.2) : WALK);
-    const asked = step.ask().then(() => {
-      judge();
-      hurry = 2.2;
+    if (last) break;
+    // over the line and back to the start: the pair vanishes in a puff of stars and stands at the
+    // start again (the path does not run round; its end is by the lake, its start in the old town)
+    await walkTo(world.length - 0.5, WALK, false);
+    sfx.whoosh();
+    if (!a11y.calm) starBurst(world.root, runner.root.position, clock);
+    shared.visible = false;
+    await clock.tween(260, (k) => {
+      runner.root.scale.setScalar(RUNNER * (1 - k));
+      partner.root.scale.setScalar(RUNNER * (1 - k));
     });
-    await Promise.all([asked, walkTo(stop, onBeat).then(arrive)]);
-    arrived = null;
-    hurry = 1;
-    await step.act(stop);
+    s = 0;
+    lat = 0;
+    y = 0;
+    trail.length = 0;
+    lastS = 0;
+    place();
+    placePartner(false);
+    await clock.tween(260, (k) => {
+      runner.root.scale.setScalar(RUNNER * k);
+      partner.root.scale.setScalar(RUNNER * k);
+    });
+    shared.visible = true;
+    if (!a11y.calm) starBurst(world.root, runner.root.position, clock);
   }
+  ui.lap(null);
   await walkTo(world.length);
 
   // ---- the race is won: the walker cheers, confetti rains, «Bravo!» — then the kitchen
@@ -1185,16 +1241,15 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   tracker.overview?.(false);
   await clock.tween(700, (k) => board.scale.setScalar(SCALE * Math.max(0.001, 1 - k)), (k) => k * k);
   board.visible = false;
-  // the walker stands behind the table and looks at the child; the basket is put down beside it
+  // the cook goes from place to place in the room: first to the wash stand; the basket is put down
   room.root.add(runner.root);
   runner.carrying = false; // the ladder stays outside with the other racer
-  // between the bowl and the pot, tall enough that the whole upper body shows above the table
-  runner.root.position.set(-0.55, 0, -1.05);
+  runner.root.position.copy(kitchen.spots.wash);
   runner.root.rotation.y = Math.PI;
   runner.root.scale.setScalar(1.35);
   runner.pose = 'idle';
   room.root.add(bask);
-  bask.position.set(-1.9, 0, 0.75);
+  bask.position.set(kitchen.spots.wash.x + 0.15, 0, kitchen.spots.wash.z + 0.75);
   bask.rotation.y = 0.4;
   room.root.add(ring);
   ringOnTable = true;
@@ -1204,6 +1259,38 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
     kitchen.update(dt, t);
   });
   await clock.tween(800, (k) => room.root.scale.setScalar(KITCHEN * Math.max(0.001, k)), easeOut);
+  /** In the 3D view (no AR: the phone cannot look round) the view glides to the place now worked
+   *  at; in AR the child turns the phone to it. */
+  const lookAt = (thing: Object3D, dist = 1.0) => {
+    if (tracker.kind !== '3d') return;
+    room.root.updateMatrixWorld(true);
+    const p = thing.getWorldPosition(new Vector3());
+    tracker.anchor.worldToLocal(p);
+    tracker.focus?.(p, dist);
+  };
+  lookAt(kitchen.bowl);
+  /** The cook runs to another place in the room and turns to the child there; `carry` is told
+   *  where the hands are on the way (the pot goes along). */
+  const hands = new Vector3();
+  const cookTo = async (to: Vector3, carry?: (k: number, at: Vector3) => void) => {
+    const from = runner.root.position.clone();
+    runner.root.rotation.y = Math.atan2(-(to.x - from.x), -(to.z - from.z));
+    runner.pose = 'run';
+    speed = 3;
+    const ms = Math.max(500, from.distanceTo(to) * 420);
+    await clock.tween(ms, (k) => {
+      runner.root.position.lerpVectors(from, to, k);
+      if (carry) {
+        // in front of the chest, a little below the hands' height
+        hands.set(0, 0.62 * 1.35, -0.55).applyAxisAngle(UP, runner.root.rotation.y).add(runner.root.position);
+        carry(k, hands);
+      }
+    });
+    speed = 0;
+    runner.pose = 'idle';
+    runner.root.rotation.y = Math.PI;
+    carry?.(1, hands);
+  };
 
   // wash: the water sloshes with every stroke of the finger, drops fly at each turn
   let lastP = 0;
@@ -1220,8 +1307,10 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   kitchen.splash(10);
   kitchen.washed();
   praise('Sauber!');
-  // the clean cherries hop from the bowl into the pot, one after another
-  await clock.tween(1300, (k) => kitchen.hopToPot(k), (k) => k);
+  // over to the stove; the clean cherries fly from the bowl into the pot, one after another
+  void cookTo(kitchen.spots.stove);
+  lookAt(kitchen.pot);
+  await clock.tween(1600, (k) => kitchen.hopToPot(k), (k) => k);
   sfx.plop();
   // stir: the spoon goes round with the finger, the cherries melt into jam, steam rises
   kitchen.heat(true);
@@ -1234,6 +1323,11 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   sfx.plop();
   kitchen.cooked();
   praise('Fein!');
+  // the cook carries the pot from the stove to the jars on the table at the front
+  kitchen.heat(false);
+  lookAt(kitchen.jars[0], 1.1);
+  await cookTo(kitchen.spots.jars, (k, at) => kitchen.carryPot(k, at));
+  kitchen.heat(true);
   // fill: the child holds the ladle — down into the pot, up and over to the jar, down to it — then it pours
   const scr = new Vector3();
   const toScreen = (local: Vector3) => {
@@ -1294,6 +1388,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   kitchen.heat(false);
 
   // ---- the end: everybody has made it
+  if (tracker.kind === '3d') tracker.focus?.(null);
   runner.pose = 'cheer';
   sfx.fanfare();
   opts.music?.stop(1.2);
@@ -1329,30 +1424,41 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
  *  (the child carries the ladle from the pot to the jar, a stream of jam, the lid drops on). */
 function buildTable() {
   const root = new Group();
-  const TOP = 1.07;
-  const top = mesh(new BoxGeometry(3.4, 0.14, 1.4), PALETTE.wood);
-  top.position.y = TOP - 0.07;
+  // three places in the room, so the child looks round it: the wash stand at the back on the
+  // left, the pot on the stove at the back on the right, the jars on a table at the front
+  /** The jar table at the front: its top. */
+  const TOP = 0.95;
+  const TABLE = new Vector3(0.25, 0, 0.95);
+  const top = mesh(new BoxGeometry(2.3, 0.12, 1.0), PALETTE.wood);
+  top.position.set(TABLE.x, TOP - 0.06, TABLE.z);
   root.add(top);
   for (const [x, z] of [
-    [-1.5, -0.55],
-    [1.5, -0.55],
-    [-1.5, 0.55],
-    [1.5, 0.55],
+    [-1.0, -0.4],
+    [1.0, -0.4],
+    [-1.0, 0.4],
+    [1.0, 0.4],
   ]) {
-    const leg = mesh(new BoxGeometry(0.12, 1.0, 0.12), 0x7a5230);
-    leg.position.set(x, 0.5, z);
+    const leg = mesh(new BoxGeometry(0.12, TOP - 0.1, 0.12), 0x7a5230);
+    leg.position.set(TABLE.x + x, (TOP - 0.1) / 2, TABLE.z + z);
     root.add(leg);
   }
+  /** The wash stand: a low wooden cupboard with the bowl on it. */
+  const WTOP = 0.85;
+  const stand = mesh(new BoxGeometry(1.15, WTOP, 0.85), 0xb4553a);
+  stand.position.set(-2.1, WTOP / 2, -1.3);
+  const standTop = mesh(new BoxGeometry(1.25, 0.06, 0.95), PALETTE.wood);
+  standTop.position.set(-2.1, WTOP + 0.03, -1.3);
+  root.add(stand, standTop);
 
   // ---- the wash bowl: water that tilts and ripples, five cherries bobbing in it
-  const BOWL = new Vector3(-1.1, TOP, 0);
+  const BOWL = new Vector3(-2.1, WTOP + 0.06, -1.3);
   const bowl = mesh(new CylinderGeometry(0.5, 0.36, 0.3, 14), PALETTE.zugBlue);
-  bowl.position.set(BOWL.x, TOP + 0.15, BOWL.z);
+  bowl.position.set(BOWL.x, BOWL.y + 0.15, BOWL.z);
   const rim = mesh(new TorusGeometry(0.5, 0.035, 5, 18), 0xffffff);
   rim.rotation.x = Math.PI / 2;
-  rim.position.set(BOWL.x, TOP + 0.3, BOWL.z);
+  rim.position.set(BOWL.x, BOWL.y + 0.3, BOWL.z);
   const water = new Group();
-  water.position.set(BOWL.x, TOP + 0.31, BOWL.z);
+  water.position.set(BOWL.x, BOWL.y + 0.31, BOWL.z);
   const waterDisc = mesh(new CylinderGeometry(0.46, 0.46, 0.03, 16), new MeshLambertMaterial({ color: 0x6fb2e0, transparent: true, opacity: 0.85 }));
   const ripple = mesh(new TorusGeometry(0.3, 0.018, 4, 20), 0xd6efff);
   ripple.rotation.x = Math.PI / 2;
@@ -1364,7 +1470,7 @@ function buildTable() {
   for (let i = 0; i < 5; i++) {
     const c = cherryMesh();
     const a = (i / 5) * Math.PI * 2;
-    const home = new Vector3(BOWL.x + Math.cos(a) * 0.22, TOP + 0.38, BOWL.z + Math.sin(a) * 0.22);
+    const home = new Vector3(BOWL.x + Math.cos(a) * 0.22, BOWL.y + 0.38, BOWL.z + Math.sin(a) * 0.22);
     c.position.copy(home);
     homes.push(home);
     washCherries.push(c);
@@ -1379,24 +1485,29 @@ function buildTable() {
     drops.push({ m, v: new Vector3(), life: 0 });
   }
 
-  // ---- the pot: dark and empty, then cherries, then jam; the spoon goes round inside
-  const POT = new Vector3(0, TOP, 0);
+  // ---- the pot: dark and empty, then cherries, then jam; the spoon goes round inside. It stands
+  // on the stove (buildKitchen) and is carried to the jar table once the jam is done.
+  const POT_ON_STOVE = new Vector3(2.3, 1.01, -1.4);
+  const POT_AT_TABLE = new Vector3(TABLE.x - 0.6, TOP, TABLE.z);
+  const potGroup = new Group();
+  potGroup.position.copy(POT_ON_STOVE);
+  root.add(potGroup);
   const pot = mesh(new CylinderGeometry(0.48, 0.42, 0.52, 14), PALETTE.copper);
-  pot.position.set(POT.x, TOP + 0.26, POT.z);
+  pot.position.set(0, 0.26, 0);
   const potRim = mesh(new TorusGeometry(0.48, 0.035, 5, 18), 0xb87333);
   potRim.rotation.x = Math.PI / 2;
-  potRim.position.set(POT.x, TOP + 0.52, POT.z);
+  potRim.position.set(0, 0.52, 0);
   for (const side of [-1, 1]) {
     const ear = mesh(new BoxGeometry(0.16, 0.06, 0.1), 0x3c3f4a);
-    ear.position.set(POT.x + side * 0.55, TOP + 0.44, POT.z);
-    root.add(ear);
+    ear.position.set(side * 0.55, 0.44, 0);
+    potGroup.add(ear);
   }
   const jamMat = new MeshLambertMaterial({ color: 0x3a2418 });
   const jam = mesh(new CylinderGeometry(0.44, 0.44, 0.03, 16), jamMat);
-  jam.position.set(POT.x, TOP + 0.535, POT.z);
-  root.add(pot, potRim, jam);
+  jam.position.set(0, 0.535, 0);
+  potGroup.add(pot, potRim, jam);
   const swirl = new Group();
-  swirl.position.set(POT.x, TOP + 0.58, POT.z);
+  swirl.position.set(0, 0.58, 0);
   const potCherries: Object3D[] = [];
   for (let i = 0; i < 5; i++) {
     const c = cherryMesh();
@@ -1417,7 +1528,7 @@ function buildTable() {
   spoon.position.set(0.24, -0.02, 0);
   spoon.rotation.z = 0.35;
   spoonPivot.add(spoon);
-  root.add(swirl, spoonPivot);
+  potGroup.add(swirl, spoonPivot);
   // steam puffs rise while the pot is hot
   const steamMat = new MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: 0.4 });
   const puffs: Mesh[] = [];
@@ -1444,7 +1555,7 @@ function buildTable() {
     lid.position.y = 0.46;
     lid.visible = false;
     jar.add(fill, glass, lid);
-    jar.position.set(0.85 + i * 0.42, TOP, 0);
+    jar.position.set(TABLE.x + 0.05 + i * 0.42, TOP, TABLE.z);
     root.add(jar);
     jars.push(jar);
     fills.push(fill);
@@ -1480,6 +1591,17 @@ function buildTable() {
     bowl,
     pot,
     jars,
+    /** Where the cook stands for each job (room metres, facing the child). */
+    spots: {
+      wash: new Vector3(BOWL.x + 0.85, 0, BOWL.z + 0.1),
+      stove: new Vector3(POT_ON_STOVE.x - 0.95, 0, POT_ON_STOVE.z + 0.15),
+      jars: new Vector3(TABLE.x - 1.3, 0, TABLE.z - 0.8), // beside the pot, not hidden behind it
+    },
+    /** 0 → 1: the pot goes from the stove to the jar table; `hands`: carried by the cook meanwhile. */
+    carryPot(k: number, hands?: Vector3) {
+      if (hands && k > 0 && k < 1) potGroup.position.copy(hands);
+      else potGroup.position.copy(k >= 1 ? POT_AT_TABLE : POT_ON_STOVE);
+    },
     /** How far the stirring got (0 … 1). */
     stirred: 0,
     /** Finger moved `d` px: a push on the water. */
@@ -1493,7 +1615,7 @@ function buildTable() {
         if (left <= 0) break;
         if (d.life > 0) continue;
         const a = Math.random() * Math.PI * 2;
-        d.m.position.set(BOWL.x + Math.cos(a) * 0.3, TOP + 0.36, BOWL.z + Math.sin(a) * 0.3);
+        d.m.position.set(BOWL.x + Math.cos(a) * 0.3, BOWL.y + 0.36, BOWL.z + Math.sin(a) * 0.3);
         d.v.set(Math.cos(a) * (0.6 + Math.random() * 0.6), 1.6 + Math.random() * 1.2, Math.sin(a) * (0.6 + Math.random() * 0.6));
         d.life = 1;
         d.m.visible = true;
@@ -1510,7 +1632,7 @@ function buildTable() {
         const to = swirl.localToWorld(potCherries[i].position.clone());
         root.worldToLocal(to);
         c.position.lerpVectors(homes[i], to, t);
-        c.position.y += Math.sin(t * Math.PI) * 0.7;
+        c.position.y += Math.sin(t * Math.PI) * 1.6; // a big arc across the kitchen to the stove
         c.visible = t < 1;
         potCherries[i].visible = t >= 1;
       });
@@ -1537,9 +1659,10 @@ function buildTable() {
      *  down, up-right, down. */
     scoopPath(i: number): Vector3[] {
       const jar = jars[i].position;
+      const P = potGroup.position;
       return [
-        new Vector3(POT.x, TOP + 1.0, POT.z),
-        new Vector3(POT.x, TOP + 0.6, POT.z),
+        new Vector3(P.x, TOP + 1.0, P.z),
+        new Vector3(P.x, TOP + 0.6, P.z),
         new Vector3(jar.x, TOP + 1.05, jar.z),
         new Vector3(jar.x, TOP + 0.75, jar.z),
       ];
@@ -1602,7 +1725,7 @@ function buildTable() {
         d.v.y -= 9 * dt;
         d.m.position.addScaledVector(d.v, dt);
         d.life -= dt * 1.4;
-        if (d.m.position.y < TOP || d.life <= 0) {
+        if (d.m.position.y < WTOP || d.life <= 0) {
           d.life = 0;
           d.m.visible = false;
         }
@@ -1613,7 +1736,7 @@ function buildTable() {
         const p = puffs.find((m) => !m.visible);
         if (p) {
           p.visible = true;
-          p.position.set(POT.x + (Math.random() - 0.5) * 0.4, TOP + 0.6, POT.z + (Math.random() - 0.5) * 0.3);
+          p.position.set(potGroup.position.x + (Math.random() - 0.5) * 0.4, potGroup.position.y + 0.6, potGroup.position.z + (Math.random() - 0.5) * 0.3);
           p.scale.setScalar(0.6);
         }
         puffAt = 0.35;
@@ -1623,7 +1746,7 @@ function buildTable() {
         p.position.y += dt * 0.6;
         p.position.x += Math.sin(t * 2 + p.id) * dt * 0.1;
         p.scale.multiplyScalar(1 + dt * 0.8);
-        if (p.position.y > TOP + 1.7) p.visible = false;
+        if (p.position.y > potGroup.position.y + 1.7) p.visible = false;
       }
     },
   };
@@ -1710,13 +1833,13 @@ function buildKitchen(kids: Runner[] | null) {
   const door = mesh(new BoxGeometry(0.5, 0.35, 0.04), PALETTE.copper);
   door.position.set(2.45, 0.45, -1.09);
   const pipe = mesh(new CylinderGeometry(0.1, 0.1, 2.0, 8), 0x3c3f4a);
-  pipe.position.set(2.75, 2.0, -1.8);
-  const kettle = mesh(new CylinderGeometry(0.2, 0.26, 0.3, 8), PALETTE.copper);
-  kettle.position.set(2.25, 1.16, -1.55);
-  root.add(stove, plate, door, pipe, kettle);
+  pipe.position.set(2.85, 2.0, -1.92); // behind the pot
+  // (the jam pot of the game stands on the plate: buildTable)
+  root.add(stove, plate, door, pipe);
   // two neighbours cheer the child on: our modelled children, or primitive villagers without them
   const fans = kids ?? [villager(5, { wheelchair: true }), villager(8, { child: true })];
-  const spots: Array<[number, number]> = [[-2.3, -0.75], [2.3, 0.35]];
+  // in the front corners, out of the way of the three places where the cook works
+  const spots: Array<[number, number]> = [[-2.45, 1.5], [2.5, 1.35]];
   fans.forEach((f, i) => {
     f.root.position.set(spots[i][0], 0, spots[i][1]);
     // face the table in the middle; our children are modelled facing −z (as on the roadside), the

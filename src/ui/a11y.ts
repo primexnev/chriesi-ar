@@ -7,11 +7,14 @@
  *   calm       less motion: no CSS animations, no confetti, a still ring
  *              (starts on when the device asks for reduced motion)
  *   vibrate    a short buzz when a gesture is done (only where the phone can vibrate)
+ *   tapMoves   on the race an obstacle is passed with one tap anywhere instead of a stroke the
+ *              way of the move (up: jump, down: duck, to the free side: step aside)
  *   follow     on the race the view stays close behind the walker and turns with it (AR too:
  *              the board moves under the phone, the child can still look all round)
  */
 export interface A11ySettings {
   easyTap: boolean;
+  tapMoves: boolean;
   bigText: boolean;
   calm: boolean;
   vibrate: boolean;
@@ -23,7 +26,7 @@ const canVibrate = typeof navigator !== 'undefined' && 'vibrate' in navigator;
 
 function load(): A11ySettings {
   const calmByDevice = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const base: A11ySettings = { easyTap: false, bigText: false, calm: calmByDevice, vibrate: false, follow: false };
+  const base: A11ySettings = { easyTap: false, tapMoves: false, bigText: false, calm: calmByDevice, vibrate: false, follow: false };
   try {
     return { ...base, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<A11ySettings>) };
   } catch {
@@ -101,6 +104,7 @@ const own = (key: keyof A11ySettings, pic: string, title: string, text: string):
 export function createA11yPanel(parent: HTMLElement, extra: PanelOption[], onToggle: (open: boolean) => void = () => {}): { open(): void } {
   const options = [
     own('easyTap', '👆', 'Einfacher Modus', 'Unten kommt ein grosser Knopf. Tippe darauf, dann geht es weiter.'),
+    own('tapMoves', '✋', 'Hindernisse antippen', 'Statt zu wischen tippst du irgendwo auf den Bildschirm.'),
     own('follow', '🎥', 'Mitlaufen', 'Beim Rennen bist du ganz nah hinter dem Kind.'),
     ...extra,
     own('bigText', '🔠', 'Grosse Schrift', 'Alle Wörter sind grösser.'),
