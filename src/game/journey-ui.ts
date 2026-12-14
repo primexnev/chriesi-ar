@@ -364,6 +364,35 @@ export class JourneyUI {
     });
   }
 
+  /** Second start card: how the moves are done, swiping (the hand strokes up) or tapping anywhere
+   *  (the hand taps). `tap`: the choice made last time, focused first; the settings can change it. */
+  chooseMoves(tap: boolean): Promise<'swipe' | 'tap'> {
+    return new Promise((resolve) => {
+      const box = el('div', 'journey-card');
+      box.setAttribute('role', 'dialog');
+      box.setAttribute('aria-label', 'Wie willst du spielen?');
+      box.append(el('h2', 'journey-card-title', 'Wie willst du spielen?'), el('p', 'journey-card-body', 'Such dir eins aus!'));
+      const row = el('div', 'journey-modes');
+      const tiles: Array<['swipe' | 'tap', string, string]> = [
+        ['swipe', 'Wischen', 'Finger in die Richtung ziehen'],
+        ['tap', 'Tippen', 'Einfach irgendwo tippen'],
+      ];
+      for (const [mode, label, text] of tiles) {
+        const b = el('button', `journey-mode is-${mode}`) as HTMLButtonElement;
+        b.type = 'button';
+        b.innerHTML = `<span class="journey-mode-art" aria-hidden="true"><span class="journey-mode-track"></span><span class="journey-mode-hand">👆</span></span><span class="journey-mode-label">${label}</span><span class="journey-mode-text">${text}</span>`;
+        b.addEventListener('click', () => {
+          box.remove();
+          resolve(mode);
+        });
+        row.append(b);
+      }
+      box.append(row);
+      this.root.append(box);
+      (row.querySelector(tap ? '.is-tap' : '.is-swipe') as HTMLButtonElement).focus();
+    });
+  }
+
   /** The walk is over: «Bravo!» before the kitchen opens (the tap moves on). */
   async raceWon(): Promise<void> {
     await this.card2('Bravo!', 'Du bist am Ziel!', [['In die Chriesi-Chuchi', 'go']]);

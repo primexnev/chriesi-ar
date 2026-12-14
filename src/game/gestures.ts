@@ -41,7 +41,11 @@ export interface Expectation {
 
 const TAP_MAX_MS = 400;
 const TAP_MAX_PX = 22;
-const SWIPE_MIN_PX = 40;
+const SWIPE_MIN_PX = 24;
+/** A stroke this long that already goes the asked way counts at once, before the finger lifts. */
+const SWIPE_LIVE_PX = 30;
+/** How far a stroke may lean off the asked way: the wanted part must be this share of the other. */
+const SWIPE_LEAN = 0.6;
 const HOLD_MS = 900;
 const RUB_MIN_PX = 18;
 /** A stroke made just before the game asks for it still counts (a quick child is not too early). */
@@ -197,6 +201,13 @@ export class GestureInput {
     t.x = e.clientX;
     t.y = e.clientY;
     this.onDrag(dx, dy);
+    if (w.kind === 'swipe') {
+      // children's strokes are short and wobbly: one that already goes the right way is enough
+      const sx = e.clientX - t.x0;
+      const sy = e.clientY - t.y0;
+      if (Math.hypot(sx, sy) >= SWIPE_LIVE_PX && this.fits(w, sx, sy)) this.swipe(w, sx, sy, true);
+      return;
+    }
     if (w.kind === 'hold' && t.moved > TAP_MAX_PX * 2) {
       // a wandering finger restarts the hold instead of failing it
       t.t0 = performance.now();
@@ -312,10 +323,28 @@ export class GestureInput {
    *  is quietly dropped when it does not fit. */
   private swipe(w: Extract<Want, { kind: 'swipe' }>, dx: number, dy: number, early: boolean): void {
     if (w.across) return this.acrossSwipe(w.across, dx, dy, early);
-    const dir: SwipeDir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : dy > 0 ? 'down' : 'up';
-    const ok = w.dir === dir || (w.dir === 'side' && (dir === 'left' || dir === 'right'));
-    if (ok) this.succeed(dir);
+    if (this.fits(w, dx, dy)) this.succeed(w.dir === 'side' ? (dx > 0 ? 'right' : 'left') : w.dir);
     else if (!early) this.onMiss();
+  }
+
+  /** Does the stroke go the asked way? Leaning strokes count (SWIPE_LEAN): up is up enough when
+   *  it goes up more than a little sideways. */
+  private fits(w: Extract<Want, { kind: 'swipe' }>, dx: number, dy: number): boolean {
+    if (w.across) return Math.abs(dx) >= Math.abs(dy) * SWIPE_LEAN && w.across(dx, dy) !== 0;
+    const ax = Math.abs(dx);
+    const ay = Math.abs(dy);
+    switch (w.dir) {
+      case 'up':
+        return dy < 0 && ay >= ax * SWIPE_LEAN;
+      case 'down':
+        return dy > 0 && ay >= ax * SWIPE_LEAN;
+      case 'left':
+        return dx < 0 && ax >= ay * SWIPE_LEAN;
+      case 'right':
+        return dx > 0 && ax >= ay * SWIPE_LEAN;
+      default:
+        return ax >= ay * SWIPE_LEAN;
+    }
   }
 
   private acrossSwipe(across: (dx: number, dy: number) => number, dx: number, dy: number, early = false): void {

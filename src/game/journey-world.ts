@@ -1317,8 +1317,9 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
   const BUSH = [PALETTE.leafDark, 0x4f8a4a, 0x5e9b52];
   // the people cheering beside the path, on alternate sides, facing it (none in the lake)
   const roadside: JourneyWorld['roadside'] = [];
-  // (clear of the obstacles: the garlands' poles stand at s ≈ 18.7, 56 and 94)
-  for (const u of [0.02, 0.04, 0.07, 0.1, 0.13, 0.15, 0.24, 0.3, 0.42, 0.5, 0.6, 0.7, 0.78, 0.84, 0.855, 0.93, 0.97]) {
+  // (clear of the obstacles: the garlands' poles stand at s ≈ 18.7, 56 and 94; the one by the half
+  // gate stands past it, u 0.39, not in front where the walker swerves to the free half)
+  for (const u of [0.02, 0.04, 0.07, 0.1, 0.13, 0.15, 0.24, 0.39, 0.42, 0.5, 0.6, 0.7, 0.78, 0.84, 0.855, 0.93, 0.97]) {
     const p = path.getPointAt(u);
     const t = path.getTangentAt(u);
     const k = roadside.length % 2 ? 1 : -1;

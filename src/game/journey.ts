@@ -19,6 +19,7 @@ import {
   Euler,
   InstancedMesh,
   Matrix4,
+  Material,
   MeshBasicMaterial,
   PerspectiveCamera,
   PlaneGeometry,
@@ -128,6 +129,8 @@ const QUICK_MS = 1200;
  *  middle of the page this far (m) ahead of the walker, so the way in front shows. */
 const FOLLOW_ZOOM = 2.2;
 const FOLLOW_AHEAD = 6;
+/** The close view at the tree: less close, so the whole crown with its cherries is on the page. */
+const FOLLOW_TREE_ZOOM = 1.25;
 /** The camera's near plane at this share of its distance to the page: the half-timber close on
  *  the house fronts no longer flickers into the walls when seen from far off. */
 const NEAR_SHARE = 0.1;
@@ -154,6 +157,11 @@ const BEAT_NOW = 0xffe27a;
 const SUPPORTERS = ['supporterBoy1', 'supporterGirl1', 'supporterBoy2'] as const;
 /** Size of the cheering children (the walker is RUNNER). */
 const SUPPORTER = 1.35;
+/** The two rivals who run after the pair: model, metres behind the walker, step to the side. */
+const RIVALS: ReadonlyArray<[string, number, number]> = [
+  ['supporterBoy2', 5.2, 0.35],
+  ['supporterGirl1', 7.8, -0.35],
+];
 /** The two racers' distance along the path, and how far the shared ladder sticks out at each end. */
 const PAIR_GAP = 2.6;
 const PAIR_OVERHANG = 0.45;
@@ -323,6 +331,9 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   // ---- start card: the child picks who walks (boy or girl), then the walker is built
   const ui = new JourneyUI(opts.ui);
   const who = await ui.choose();
+  // then how the moves are done: swiping or tapping anywhere (kept; the settings can change it);
+  // the review pilot keeps the setting as it is
+  if (!opts.autoplay) setA11y('tapMoves', (await ui.chooseMoves(a11y.tapMoves)) === 'tap');
   const runnerKey = who === 'girl' ? 'raceRunnerGirl' : 'raceRunner';
 
   // ---- the walker: a low-poly child with the ladder of the Chriesisturm
@@ -400,12 +411,28 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   sharedLadder.position.y = -LADDER_LENGTH / 2;
   shared.add(sharedLadder);
   world.root.add(shared);
-  /** Where the walker has been: the partner runs the same moves PAIR_GAP behind. */
+  /** Two rival racers, children of ours from the crowd (same rig as the walker), who run after the
+   *  pair the whole race: a race feel, and the child always stays ahead. */
+  const rivals = haveSupporters
+    ? RIVALS.map(([key, gap, off], i) => {
+        const kid = new Runner(models.get(key, () => runnerPlaceholder(PALETTE.leaf, 30 + i)), []);
+        kid.ladder.removeFromParent();
+        kid.carrying = false;
+        kid.root.scale.setScalar(RUNNER);
+        kid.t = 0.2 + i * 0.45;
+        const shadow = shadowDisc(0.7);
+        world.root.add(kid.root, shadow);
+        return { kid, shadow, gap, off };
+      })
+    : [];
+  /** Everyone who runs behind the walker on its trail: the ladder partner, then the rivals. */
+  const followers = [{ kid: partner, shadow: partnerShadow, gap: PAIR_GAP, off: 0 }, ...rivals];
+  /** Where the walker has been: the others run the same moves this far behind. */
   const trail: Array<{ s: number; lat: number; y: number; pose: string }> = [];
   let lastS = 0;
   const pp = new Vector3();
-  const placePartner = (moving: boolean) => {
-    const sp = s - PAIR_GAP;
+  const placeFollower = (f: (typeof followers)[number], moving: boolean) => {
+    const sp = s - f.gap;
     let pl = 0;
     let py = 0;
     let pose = 'run';
@@ -424,14 +451,18 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
     world.path.getPointAt(u, pp);
     const t = world.path.getTangentAt(u);
     if (sp < 0) pp.addScaledVector(t, sp);
-    partner.root.position.set(pp.x + t.z * pl, py, pp.z - t.x * pl);
-    partner.root.rotation.y = Math.atan2(-t.x, -t.z);
-    partnerShadow.position.set(pp.x + t.z * pl, 0.13, pp.z - t.x * pl);
-    partnerShadow.scale.setScalar(Math.max(0.5, 1 - py * 0.3));
-    if (runner.pose === 'cheer') partner.pose = 'cheer';
-    else if (!moving) partner.pose = 'idle';
-    else partner.pose = py > 0.05 ? 'jump' : pose === 'slide' ? 'slide' : 'run';
+    // a rival runs a little to one side, but goes the walker's own way round the side obstacles
+    pl += f.off * Math.max(0, 1 - Math.abs(pl) / 0.3);
+    const kid = f.kid;
+    kid.root.position.set(pp.x + t.z * pl, py, pp.z - t.x * pl);
+    kid.root.rotation.y = Math.atan2(-t.x, -t.z);
+    f.shadow.position.set(pp.x + t.z * pl, 0.13, pp.z - t.x * pl);
+    f.shadow.scale.setScalar(Math.max(0.5, 1 - py * 0.3));
+    if (runner.pose === 'cheer') kid.pose = 'cheer';
+    else if (!moving) kid.pose = 'idle';
+    else kid.pose = py > 0.05 ? 'jump' : pose === 'slide' ? 'slide' : 'run';
   };
+  const placePartner = (moving: boolean) => followers.forEach((f) => placeFollower(f, moving));
   const front = new Vector3();
   const back = new Vector3();
   const along = new Vector3();
@@ -503,7 +534,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
     lastS = s;
     if (runner.root.parent === world.root) {
       placePartner(moving);
-      partner.update(dt, moving ? Math.max(speed, WALK * 0.8) : 0);
+      followers.forEach((f) => f.kid.update(dt, moving ? Math.max(speed, WALK * 0.8) : 0));
     }
     // the children at the start cheer while the walker is near them and stand still once it has run on
     lively.forEach((kid) => {
@@ -520,6 +551,8 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   // phone is the camera, and the child still looks round by moving it); the 3D view goes low behind.
   /** On the race (from «Los!» to the finish): only then may the close view be on. */
   let raceView = false;
+  /** Picking at the tree: the close view looks at the crown and its cherries, not past the trunk. */
+  let treeView: Object3D | null = null;
   let chased = false;
   let buttonUp = false;
   /** The close view's state now (eased): zoom, turn, and the map point in the middle of the page. */
@@ -545,13 +578,14 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
     if (on) {
       // the walker's way in board space, and the point a little ahead of it
       const turn = world.root.rotation.y + runner.root.rotation.y;
-      fWant.set(-Math.sin(turn) * FOLLOW_AHEAD, 0, -Math.cos(turn) * FOLLOW_AHEAD).add(runner.root.position);
+      if (treeView) world.root.worldToLocal(treeView.getWorldPosition(fWant));
+      else fWant.set(-Math.sin(turn) * FOLLOW_AHEAD, 0, -Math.cos(turn) * FOLLOW_AHEAD).add(runner.root.position);
       fWant.applyMatrix4(world.root.matrix).applyMatrix4(board.matrix);
       // only across the page: the map stays on the paper, never sinks under it
       fWant.y = 0;
       rWant = -turn;
     } else fWant.set(0, 0, 0);
-    fz += ((on ? FOLLOW_ZOOM : 1) - fz) * k;
+    fz += ((on ? (treeView ? FOLLOW_TREE_ZOOM : FOLLOW_ZOOM) : 1) - fz) * k;
     fAt.lerp(fWant, k);
     fr += Math.atan2(Math.sin(rWant - fr), Math.cos(rWant - fr)) * k;
     if (!on && Math.abs(fz - 1) < 1e-3 && fAt.lengthSq() < 1e-8 && Math.abs(fr) < 1e-3) {
@@ -566,15 +600,13 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   });
 
   /** Walk along the path to `to` (metres from the start). */
-  /** Raised once the child has done the next move early: the walker hurries to the obstacle. */
-  let hurry = 1;
   /** `halt`: stand still there; otherwise the walker keeps its speed into the next stretch. */
   const walkTo = (to: number, pace: number | (() => number) = WALK, halt = true) =>
     new Promise<void>((resolve) => {
       runner.pose = 'run';
       const off = clock.onUpdate((dt) => {
-        const want = (typeof pace === 'number' ? pace : pace()) * hurry;
-        speed = speed < want ? Math.min(want, speed + dt * 6 * hurry) : Math.max(want, speed - dt * 5);
+        const want = typeof pace === 'number' ? pace : pace();
+        speed = speed < want ? Math.min(want, speed + dt * 6) : Math.max(want, speed - dt * 5);
         s = Math.min(to, s + speed * dt);
         place();
         if (s >= to - 1e-3) {
@@ -610,9 +642,17 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   /** The «Einfacher?» card comes once per game at most, and never once easy taps are on. */
   let easyOffered = false;
   const ring = tapRing(1.6);
+  // its own material: the white one is shared with other things, and the tree ring changes it
+  ring.material = (ring.material as Material).clone();
   ring.visible = false;
   world.root.add(ring);
   let ringSize = 1;
+  /** Up in the tree the ring is drawn over the leaves and the cherry, so it is never hidden. */
+  const ringOnTop = (on: boolean) => {
+    const m = ring.material as Material;
+    m.depthTest = !on;
+    ring.renderOrder = on ? 10 : 0;
+  };
   const offRing = clock.onUpdate((_dt, t) => {
     if (!ring.visible) return;
     // still while the beat's ring closes on it
@@ -681,17 +721,17 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
     return len > 1e-6 ? { x: x / len, y: y / len } : null;
   };
   /** The side step past `obj`: a stroke to the left or right → +1 / −1 along its x, by the side
-   *  of it that lies that way on the screen (0 for an up / down stroke: those are jump and duck);
-   *  `only`: the one free side. Where the path runs up the screen either stroke goes past. */
+   *  of it that lies that way on the screen (0 for a stroke that goes mostly up or down: those are
+   *  jump and duck); `only`: the one free side, and then either sideways stroke goes past (the
+   *  walker takes the free side; a child should not lose a step to left and right). */
   const acrossOf = (obj: Object3D, only?: 1 | -1) =>
     Object.assign(
       (dx: number, dy: number) => {
-        if (Math.abs(dx) < Math.abs(dy)) return 0;
+        if (Math.abs(dx) < Math.abs(dy) * 0.6) return 0;
+        if (only) return only;
         const d = sideOnScreen(obj);
         const clear = d && Math.abs(d.x) >= 0.25;
-        const side = clear ? (dx * d!.x > 0 ? 1 : -1) : dx > 0 ? 1 : -1;
-        if (!only) return side;
-        return !clear || side === only ? only : 0;
+        return clear ? (dx * d!.x > 0 ? 1 : -1) : dx > 0 ? 1 : -1;
       },
       { obj, only },
     );
@@ -704,6 +744,8 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
 
   /** In the kitchen the ring lies around the thing on the table, not on the ground. */
   let ringOnTable = false;
+  /** At the tree the ring hangs round the next cherry, at its own height, not on the ground. */
+  let ringAtThing = false;
   /** On the race path (not in the kitchen), and the moves the child has already done there. */
   let racing = true;
   const learned = new Set<Learn>();
@@ -782,7 +824,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
     if (ringAt) {
       ringAt.getWorldPosition(tmp);
       ring.parent!.worldToLocal(tmp);
-      ring.position.set(tmp.x, ringOnTable ? tmp.y + 0.12 : 0.15, tmp.z);
+      ring.position.set(tmp.x, ringOnTable ? tmp.y + 0.12 : ringAtThing ? tmp.y : 0.15, tmp.z);
       ringSize = size;
       ring.visible = true;
     }
@@ -1055,9 +1097,17 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
       at: treeS + STOP_GAP,
       run: async () => {
         runner.root.rotation.y -= Math.PI / 2; // turn right, to the tree
+        ringAtThing = true;
+        ringOnTop(true);
+        treeView = world.tree;
         for (let i = 0; i < CHERRIES; i++) {
           if (i === 0) void say('SC3_O01'); // «Tippe auf die Chriesi.»
-          await ask({ kind: 'tap', target: crown }, i === 0 ? 'Tippe auf die Chriesi!' : `Noch ${CHERRIES - i}!`, crown, 1, () => say('SC3_O01'));
+          // the ring circles the next cherry up in the crown (not the foot of the tree); a tap
+          // near it (or anywhere on the crown, children's fingers are big) picks it
+          const next = treeCherries[i] ?? crown;
+          // a ring a little wider than the cherry itself (map metres), drawn over the leaves
+          const r = new Box3().setFromObject(next).getSize(new Vector3()).x / 2 / world.root.getWorldScale(new Vector3()).x;
+          await ask({ kind: 'tap', target: next }, i === 0 ? 'Tippe auf die Chriesi!' : `Noch ${CHERRIES - i}!`, next, Math.max(0.3, (r * 1.7) / 1.6), () => say('SC3_O01'));
           runner.pose = 'pick';
           if (i < CHERRIES - 1) reactToTap();
           const c = treeCherries[i];
@@ -1080,6 +1130,9 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
           sfx.plop();
           runner.pose = 'idle';
         }
+        ringAtThing = false;
+        ringOnTop(false);
+        treeView = null;
         praise('Die Hutte ist voll! Juhui!');
         void say('SC3_C02');
         place();
@@ -1185,13 +1238,12 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
       const way = stop - s;
       const secs = Math.max(BEAT_MIN, way / (practice || a11y.easyTap ? WALK * TEACH_PACE : WALK));
       beat = { from: clock.time, to: clock.time + secs };
-      const onBeat = () => (beat ? MathUtils.clamp((stop - s) / Math.max(0.1, beat.to - clock.time), 0.6, WALK * 1.2) : WALK);
-      const asked = step.ask().then(() => {
-        judge();
-        hurry = 2.2;
-      });
+      // the walker keeps the beat's pace even when the move was pressed early: pressing before the
+      // ring closes never makes it run faster (no speedrun by tapping ahead), it just goes when it gets there
+      const beatTo = beat.to;
+      const onBeat = () => MathUtils.clamp((stop - s) / Math.max(0.1, beatTo - clock.time), 0.6, WALK * 1.2);
+      const asked = step.ask().then(() => judge());
       await Promise.all([asked, walkTo(stop, onBeat)]);
-      hurry = 1;
       await step.act(stop);
     }
     if (last) break;
@@ -1203,7 +1255,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
     shared.visible = false;
     await clock.tween(260, (k) => {
       runner.root.scale.setScalar(RUNNER * (1 - k));
-      partner.root.scale.setScalar(RUNNER * (1 - k));
+      followers.forEach((f) => f.kid.root.scale.setScalar(RUNNER * (1 - k)));
     });
     s = 0;
     lat = 0;
@@ -1214,7 +1266,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
     placePartner(false);
     await clock.tween(260, (k) => {
       runner.root.scale.setScalar(RUNNER * k);
-      partner.root.scale.setScalar(RUNNER * k);
+      followers.forEach((f) => f.kid.root.scale.setScalar(RUNNER * k));
     });
     shared.visible = true;
     if (!a11y.calm) starBurst(world.root, runner.root.position, clock);
