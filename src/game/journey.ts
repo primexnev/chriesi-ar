@@ -1,4 +1,4 @@
-import { a11y, buzz, easyText, setA11y } from '../ui/a11y';
+import { a11y, buzz, easyText, setA11y, tapsThrough } from '../ui/a11y';
 import {
   Box3,
   BoxGeometry,
@@ -152,6 +152,9 @@ const BEAT_WINDOW_EASY = 0.75;
 const BEAT_MIN = 1.4;
 const BEAT_GOLD = 0xf2b134;
 const BEAT_NOW = 0xffe27a;
+/** «Deutliche Farben»: a blue ring, which no roof, grass or flag on the way looks like to any eye. */
+const BEAT_SAFE = 0x2a64d8;
+const BEAT_NOW_SAFE = 0x8fc2ff;
 
 /** Children beside the path, cheering when the walker comes by (one model each, taken in turn). */
 const SUPPORTERS = ['supporterBoy1', 'supporterGirl1', 'supporterBoy2'] as const;
@@ -677,7 +680,10 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   /** The first lap is practice: slower, and a wider moment for «Perfekt!». */
   let practice = false;
   const beatWindow = () => (a11y.easyTap || practice ? BEAT_WINDOW_EASY : BEAT_WINDOW);
+  let colorsShown = false;
   const offBeat = clock.onUpdate((_dt, t) => {
+    // «Deutliche Farben» can be turned on and off in the settings at any moment
+    if (a11y.colors !== colorsShown) world.colorSafe((colorsShown = a11y.colors));
     closing.visible = !!beat && ring.visible;
     if (!beat) return;
     const k = MathUtils.clamp((t - beat.from) / (beat.to - beat.from), 0, 1);
@@ -688,7 +694,8 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
     // calm: no closing ring, only the light at the right moment
     if (late || (a11y.calm && !now)) closing.visible = false;
     closing.scale.setScalar(a11y.calm ? 1 : 1 + (1 - k) * 1.6);
-    (closing.material as MeshBasicMaterial).color.setHex(now ? BEAT_NOW : BEAT_GOLD);
+    (closing.material as MeshBasicMaterial).color.setHex(a11y.colors ? (now ? BEAT_NOW_SAFE : BEAT_SAFE) : now ? BEAT_NOW : BEAT_GOLD);
+    (glow.material as MeshBasicMaterial).color.setHex(a11y.colors ? BEAT_NOW_SAFE : BEAT_NOW);
     glow.visible = now;
   });
   /** The move has been pressed: on the beat, or just done. */
@@ -763,7 +770,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
     onHelp?: () => void,
   ): Promise<SwipeDir | Want['kind']> => {
     // «Nur tippen»: the hint card itself is the button, tapped once for every gesture
-    const easy = a11y.easyTap && want.kind !== 'swipe';
+    const easy = want.kind !== 'swipe' && tapsThrough(want.kind);
     const kind: HintKind = want.kind === 'swipe' || easy ? 'tap' : want.kind;
     if (easy) text = easyText(text);
     const press = () => exp.complete();
@@ -814,7 +821,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
       ui.hint(kind, text, undefined, easy ? press : undefined);
       void clock.wait(HELP_AFTER_MS).then(() => {
         // a card that is a button itself needs no «Weiter»
-        if (settled || a11y.easyTap) return;
+        if (settled || easy) return;
         ui.showHelp(() => exp.complete());
         void offer();
         onHelp?.(); // the help line is said again when the child seems stuck
@@ -1000,6 +1007,42 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
   crown.position.set(0, 0.09, 0);
   world.tree.add(crown);
   const treeCherries = world.tree.children.filter((c) => c.name === 'cherry');
+  /** The cherry a tap at (x, y) picks: the one under the finger, or, on the leaves of the crown,
+   *  the one nearest to the finger; null off the tree. Children's fingers are big: generous. */
+  const scrA = new Vector3();
+  const scrB = new Vector3();
+  const pickCherry = (left: Object3D[]) => (x: number, y: number): Object3D | null => {
+    const tr = stage.tracker;
+    const cam = tr?.camera;
+    if (!tr || !cam || !left.length) return left[0] ?? null;
+    const rect = tr.renderer.domElement.getBoundingClientRect();
+    const toScreen = (v: Vector3) => {
+      v.project(cam);
+      return v.z > 1 ? null : { x: rect.left + ((v.x + 1) / 2) * rect.width, y: rect.top + ((1 - v.y) / 2) * rect.height };
+    };
+    let best: Object3D | null = null;
+    let bestD = Infinity;
+    for (const c of left) {
+      const p = toScreen(c.getWorldPosition(scrA));
+      if (!p) continue;
+      const d = Math.hypot(p.x - x, p.y - y);
+      if (d < bestD) (bestD = d), (best = c);
+    }
+    const fingerPx = Math.max(60, Math.min(rect.width, rect.height) * 0.09);
+    if (best && bestD <= fingerPx) return best;
+    // on the leaves: inside one of the crown's balls as the screen shows it
+    const camRight = scrB.setFromMatrixColumn(cam.matrixWorld, 0).normalize().clone();
+    const s = world.tree.getWorldScale(new Vector3()).x;
+    for (const b of world.tree.userData.crown as Array<{ x: number; y: number; z: number; r: number }>) {
+      const c = world.tree.localToWorld(scrA.set(b.x, b.y, b.z));
+      const edgeW = c.clone().addScaledVector(camRight, b.r * s);
+      const p = toScreen(c);
+      const e = toScreen(edgeW);
+      if (!p || !e) continue;
+      if (Math.hypot(p.x - x, p.y - y) <= Math.hypot(e.x - p.x, e.y - p.y) * 1.15 + 20) return best;
+    }
+    return null;
+  };
 
   // 6 · a hand cart on one half of the path: change to the free half
   const cart = new Group();
@@ -1100,18 +1143,27 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
         ringAtThing = true;
         ringOnTop(true);
         treeView = world.tree;
+        // the cherries the child has not picked yet: any of them, or the leaves round them
+        const left = [...treeCherries];
+        // «Deutliche Farben»: the cherries still to pick breathe a little, so they stand out by
+        // moving, whatever colours the child sees (still in the calm mode)
+        const offPulse = stage.onFrame(() => {
+          const on = a11y.colors && !a11y.calm;
+          left.forEach((c, k) => c.scale.setScalar(0.75 * (on ? 1 + 0.12 * Math.sin(clock.time * 5 + k * 1.7) : 1)));
+        });
         for (let i = 0; i < CHERRIES; i++) {
           if (i === 0) void say('SC3_O01'); // «Tippe auf die Chriesi.»
-          // the ring circles the next cherry up in the crown (not the foot of the tree); a tap
-          // near it (or anywhere on the crown, children's fingers are big) picks it
-          const next = treeCherries[i] ?? crown;
+          // the ring circles one cherry up in the crown (not the foot of the tree) to show where;
+          // a tap on any cherry, or on the leaves (the nearest cherry), picks that one
+          const next = left[0] ?? crown;
           // a ring a little wider than the cherry itself (map metres), drawn over the leaves
           const r = new Box3().setFromObject(next).getSize(new Vector3()).x / 2 / world.root.getWorldScale(new Vector3()).x;
-          await ask({ kind: 'tap', target: next }, i === 0 ? 'Tippe auf die Chriesi!' : `Noch ${CHERRIES - i}!`, next, Math.max(0.3, (r * 1.7) / 1.6), () => say('SC3_O01'));
+          await ask({ kind: 'tap', target: next, pick: pickCherry(left) }, i === 0 ? 'Tippe auf die Chriesi!' : `Noch ${CHERRIES - i}!`, next, Math.max(0.3, (r * 1.7) / 1.6), () => say('SC3_O01'));
           runner.pose = 'pick';
           if (i < CHERRIES - 1) reactToTap();
-          const c = treeCherries[i];
+          const c = (gestures.picked && left.includes(gestures.picked) ? gestures.picked : left[0]) as Object3D | undefined;
           if (c) {
+            left.splice(left.indexOf(c), 1);
             const from = c.getWorldPosition(new Vector3());
             const fromScale = c.getWorldScale(new Vector3()).x / (SCALE * BASKET);
             contents.add(c);
@@ -1130,6 +1182,7 @@ async function playJourney(opts: GameOptions, library: AssetLibrary): Promise<'a
           sfx.plop();
           runner.pose = 'idle';
         }
+        offPulse();
         ringAtThing = false;
         ringOnTop(false);
         treeView = null;

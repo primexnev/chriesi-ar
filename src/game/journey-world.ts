@@ -197,6 +197,8 @@ export interface JourneyWorld {
   finish: Object3D;
   /** The tree the child picks from, on the walker's right beside the path. */
   tree: Group;
+  /** «Deutliche Farben»: deep red cherries, with a shine on the picking tree (off: as usual). */
+  colorSafe(on: boolean): void;
   /** The Zytturm, the tallest building of the town. */
   tower: Object3D;
   /** The building whose bell starts the race: St. Michael's church (the Zytturm without it). */
@@ -1191,7 +1193,14 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
 
   // ---- the orchards at the foot of the Zugerberg, and trees in the meadows
   const trees: Group[] = [];
-  const addTree = (x: number, z: number, scale: number, withCherries: boolean) => {
+  // the race's cherries share one paint, so the «Deutliche Farben» setting can turn it deep red,
+  // darker than the leaves (red and green look much alike to a red–green colour-blind child,
+  // light and dark do not); the picking tree's cherries then also show a white shine
+  const cherryRed = new MeshLambertMaterial({ color: PALETTE.cherry, flatShading: true });
+  const shines: Mesh[] = [];
+  const shineGeo = new SphereGeometry(0.0034, 6, 4);
+  const shineMat = new MeshBasicMaterial({ color: 0xffffff });
+  const addTree = (x: number, z: number, scale: number, withCherries: boolean, shine = false) => {
     const t = cherryTree(1, Math.floor(r() * 1000));
     t.scale.setScalar(scale);
     t.position.set(x, 0, z);
@@ -1200,6 +1209,14 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
       for (const c of t.userData.crown as Array<{ x: number; y: number; z: number; r: number }>) {
         for (let k = 0; k < 3; k++) {
           const ch = cherry();
+          (ch.getObjectByName('fruit') as Mesh).material = cherryRed;
+          if (shine) {
+            const dot = new Mesh(shineGeo, shineMat);
+            dot.position.set(-0.0035, 0.0055, 0.0045);
+            dot.visible = false;
+            shines.push(dot);
+            ch.add(dot);
+          }
           const a = r() * Math.PI * 2;
           const b = 0.3 + r() * 0.9;
           ch.position.set(c.x + Math.cos(a) * Math.sin(b) * c.r, c.y + Math.cos(b) * c.r * 0.9, c.z + Math.sin(a) * Math.sin(b) * c.r);
@@ -1217,7 +1234,7 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
   const tp = path.getPointAt(treeS / length);
   const tt = path.getTangentAt(treeS / length);
   // the picking tree stands on the walker's right, just beside the path
-  const tree = addTree(tp.x - tt.z * 3.3, tp.z + tt.x * 3.3, 60, true);
+  const tree = addTree(tp.x - tt.z * 3.3, tp.z + tt.x * 3.3, 60, true, true);
   // the orchard is planted in rows, as real ones are: calm to look at from any distance
   for (let gx = 3.5 * F; gx < MAP_HALF_W - 2; gx += 5.4)
     for (let gz = -MAP_HALF_D + 2.6; gz < -2 * F; gz += 5.4) {
@@ -1558,6 +1575,10 @@ export function buildJourneyWorld(models: Models, seed = 7, roadsideVillagers = 
     stops,
     finish,
     tree,
+    colorSafe: (on: boolean) => {
+      cherryRed.color.setHex(on ? 0x9c1028 : PALETTE.cherry);
+      for (const d of shines) d.visible = on;
+    },
     tower,
     bell: michael ?? tower,
     // one round over the map: from the lake across to St. Michael and up to the Allmend, up over the

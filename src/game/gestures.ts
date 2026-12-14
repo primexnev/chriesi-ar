@@ -1,5 +1,5 @@
 import { Vector3, type Camera, type Object3D } from 'three';
-import { a11y } from '../ui/a11y';
+import { tapsThrough } from '../ui/a11y';
 
 /**
  * Touch gestures for the journey game. The child is asked for one gesture at a time; the
@@ -17,7 +17,12 @@ import { a11y } from '../ui/a11y';
  */
 export type SwipeDir = 'up' | 'down' | 'left' | 'right';
 export type Want =
-  | { kind: 'tap'; target?: Object3D }
+  | {
+      kind: 'tap';
+      target?: Object3D;
+      /** Picks what the finger hit (screen px), or null for a miss; it is kept in `picked`. */
+      pick?: (x: number, y: number) => Object3D | null;
+    }
   | {
       kind: 'swipe';
       dir: SwipeDir | 'side';
@@ -84,6 +89,8 @@ export class GestureInput {
   private early: { dx: number; dy: number; t: number } | null = null;
   /** The side the last `across` swipe went (+1 / −1); null when help or the pilot finished it. */
   lastSide: number | null = null;
+  /** The thing a `pick` tap hit (null when the gesture was done another way). */
+  picked: Object3D | null = null;
 
   /** Progress of hold / rub / circle, 0 … 1 (for the ring in the hint). */
   onProgress: (p: number) => void = () => {};
@@ -110,6 +117,7 @@ export class GestureInput {
     if (want.kind !== 'swipe') this.cancelTrack();
     this.want = want;
     this.lastSide = null;
+    this.picked = null;
     const done = new Promise<SwipeDir | Want['kind']>((resolve) => (this.finish = resolve));
     this.onProgress(0);
     const early = this.early;
@@ -271,10 +279,16 @@ export class GestureInput {
     }
     const ms = performance.now() - t.t0;
     // «Einfach tippen»: any short touch anywhere does whatever is asked (the moves are buttons)
-    if (a11y.easyTap && w.kind !== 'swipe' && dist <= TAP_MAX_PX * 3) return this.finishNow();
+    if (w.kind !== 'swipe' && tapsThrough(w.kind) && dist <= TAP_MAX_PX * 3) return this.finishNow();
     if (w.kind === 'tap') {
       if (dist <= TAP_MAX_PX * 2 && ms <= TAP_MAX_MS * 2) {
-        if (!w.target || this.near(w.target, e.clientX, e.clientY)) return this.succeed('tap');
+        if (w.pick) {
+          const hit = w.pick(e.clientX, e.clientY);
+          if (hit) {
+            this.picked = hit;
+            return this.succeed('tap');
+          }
+        } else if (!w.target || this.near(w.target, e.clientX, e.clientY)) return this.succeed('tap');
       }
       return this.onMiss();
     }

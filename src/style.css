@@ -708,3 +708,8 @@ button:focus-visible { outline: 3px solid var(--zug-blue); outline-offset: 5px; 
   .journey-move[data-kind='down'] .fig { transform: scale(1.15, .52); }
   .journey-move[data-kind='side'] .fig { transform: translate(-4px, 8px) scale(1.05); }
 }
+
+/* «Deutliche Farben»: the timing ring on the move button is blue, like the one on the way */
+.a11y-colors .journey-move-beat { border-color: #2a64d8; }
+.a11y-colors .journey-move.is-now { background: radial-gradient(circle at 50% 38%, #ffffff 0 40%, #8fc2ff 100%); box-shadow: 0 0 0 5px #2a64d8, 0 0 34px 18px #8fc2ffcc; }
+.a11y-colors .journey-hint.is-button.is-now { background: #d6e8ff; box-shadow: 0 0 0 4px #2a64d8, 0 0 30px 14px #8fc2ffcc; }

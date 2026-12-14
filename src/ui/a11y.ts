@@ -9,6 +9,8 @@
  *   vibrate    a short buzz when a gesture is done (only where the phone can vibrate)
  *   tapMoves   on the race an obstacle is passed with one tap anywhere instead of a stroke the
  *              way of the move (up: jump, down: duck, to the free side: step aside)
+ *   colors     for children who tell red from green badly: the race's cherries deep red with a
+ *              white shine and breathing a little, the closing ring blue (off: the usual colours)
  *   follow     on the race the view stays close behind the walker and turns with it (AR too:
  *              the board moves under the phone, the child can still look all round)
  */
@@ -19,6 +21,7 @@ export interface A11ySettings {
   calm: boolean;
   vibrate: boolean;
   follow: boolean;
+  colors: boolean;
 }
 
 const KEY = 'chriesi-a11y';
@@ -26,7 +29,7 @@ const canVibrate = typeof navigator !== 'undefined' && 'vibrate' in navigator;
 
 function load(): A11ySettings {
   const calmByDevice = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const base: A11ySettings = { easyTap: false, tapMoves: false, bigText: false, calm: calmByDevice, vibrate: false, follow: false };
+  const base: A11ySettings = { easyTap: false, tapMoves: false, bigText: false, calm: calmByDevice, vibrate: false, follow: false, colors: false };
   try {
     return { ...base, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<A11ySettings>) };
   } catch {
@@ -41,6 +44,7 @@ function apply(): void {
   html.toggle('a11y-big', a11y.bigText);
   html.toggle('a11y-calm', a11y.calm);
   html.toggle('a11y-easy', a11y.easyTap);
+  html.toggle('a11y-colors', a11y.colors);
 }
 apply();
 
@@ -62,6 +66,12 @@ export function setA11y(key: keyof A11ySettings, on: boolean): void {
 /** A short buzz for a gesture that is done (when the child turned it on). */
 export function buzz(ms = 35): void {
   if (a11y.vibrate && canVibrate) navigator.vibrate(ms);
+}
+
+/** One tap anywhere does this gesture: always in the easy mode; with «Tippen» chosen at the start
+ *  the kitchen's rub, circle, hold and scoop too (a tap on a thing still has to hit the thing). */
+export function tapsThrough(kind: string): boolean {
+  return a11y.easyTap || (a11y.tapMoves && kind !== 'tap' && kind !== 'swipe');
 }
 
 /** The hint line for the easy mode, where the card is the button: what happens, then «tippe hier». */
@@ -106,6 +116,7 @@ export function createA11yPanel(parent: HTMLElement, extra: PanelOption[], onTog
     own('easyTap', '👆', 'Einfacher Modus', 'Unten kommt ein grosser Knopf. Tippe darauf, dann geht es weiter.'),
     own('tapMoves', '✋', 'Hindernisse antippen', 'Statt zu wischen tippst du irgendwo auf den Bildschirm.'),
     own('follow', '🎥', 'Mitlaufen', 'Beim Rennen bist du ganz nah hinter dem Kind.'),
+    own('colors', '🎨', 'Deutliche Farben', 'Für Kinder, die Rot und Grün schwer unterscheiden: Chriesi dunkler und glänzend.'),
     ...extra,
     own('bigText', '🔠', 'Grosse Schrift', 'Alle Wörter sind grösser.'),
     own('calm', '🐢', 'Ruhiger', 'Weniger Wackeln, kein Konfetti.'),
